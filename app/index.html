@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src https://vlotgrvmwstfwgpgtkvp.supabase.co https://sheets.googleapis.com https://accounts.google.com/gsi/; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#0b1b3a">
+<title>RentDesk มือถือ</title>
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="https://accounts.google.com/gsi/client" defer></script>
+<script src="config.js" defer></script>
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <img src="icon.png" alt="" width="32" height="32">
+  <div class="title">RentDesk<small id="who">ดูข้อมูลร้านบนมือถือ</small></div>
+  <button id="reload" type="button" hidden>โหลดใหม่</button>
+  <button id="logout" type="button" hidden>ออก</button>
+</header>
+
+<main>
+  <section id="signin" class="card center">
+    <h1>เข้าสู่ระบบ</h1>
+    <p>ใช้บัญชี Google เดียวกับที่ใช้ใน RentDesk บนคอม</p>
+    <div id="gbtn"></div>
+    <p id="signin-msg" class="msg" role="alert"></p>
+  </section>
+
+  <section id="stock" hidden>
+    <input id="q" type="search" placeholder="ค้นหา SN / รุ่น / สี / โน้ต" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="filters">
+      <select id="f-book" aria-label="เลือกชีต"></select>
+      <select id="f-tab" aria-label="เลือกแท็บ"></select>
+    </div>
+    <div id="stock-state"></div>
+    <div id="stock-list"></div>
+  </section>
+
+  <section id="bills" hidden>
+    <input id="bq" type="search" placeholder="ค้นหาเลขบิล / ร้าน / SN" autocomplete="off" spellcheck="false">
+    <div id="bills-list"></div>
+  </section>
+
+  <section id="pay" hidden>
+    <div id="pay-sum"></div>
+    <input id="pq" type="search" placeholder="ค้นหาร้าน / เลขบิล / SN" autocomplete="off" spellcheck="false">
+    <label class="chk"><input id="p-all" type="checkbox"> แสดงบิลที่จ่ายครบแล้วด้วย</label>
+    <div id="pay-list"></div>
+  </section>
+</main>
+
+<nav id="nav" hidden>
+  <button type="button" data-tab="stock">ค้นหาเครื่อง</button>
+  <button type="button" data-tab="bills">บิล</button>
+  <button type="button" data-tab="pay">เก็บเงิน</button>
+</nav>
+</body>
+</html>
