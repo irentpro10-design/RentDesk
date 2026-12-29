@@ -8,6 +8,6 @@ window.RD_CONFIG = Object.freeze({
   // every other address of this site (Cloudflare Pages or the shop's own domain) has it.
   sessionPath: location.hostname.endsWith('.github.io') ? '' : '/api/session',
   // The site's address after the move, e.g. 'https://name.example/'. When set, the old GitHub address forwards there.
-  siteUrl: '',
+  siteUrl: 'https://rentdesk-th.pages.dev/',
   photos: false // device photos: turned on once the database permission test has passed
 });
