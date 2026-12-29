@@ -7,6 +7,7 @@
   const CFG = window.RD_CONFIG;
   const $ = id => document.getElementById(id);
   const LIMIT = 100;
+  const STOCK_APPS = ['renting', 'invoicemaker'];
   const SHEET_ID = /^[A-Za-z0-9_-]{25,80}$/;
 
   let session = null; // { access, refresh, expires }
@@ -100,7 +101,7 @@
     $('nav').hidden = false;
     $('logout').hidden = false;
     $('reload').hidden = false;
-    const allowed = { stock: can('renting', 'pricelist', 'invoicemaker'), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk') };
+    const allowed = { stock: can(...STOCK_APPS), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk') };
     document.querySelectorAll('#nav button').forEach(b => { b.hidden = !allowed[b.dataset.tab]; });
     const first = Object.keys(allowed).find(k => allowed[k]);
     if (first) open(first); else { $('signin').hidden = false; msg.textContent = 'บัญชีนี้ยังไม่ได้รับสิทธิ์ใช้โปรแกรมใด'; }
@@ -132,7 +133,8 @@
 
   function books() {
     const seen = new Map();
-    for (const s of me.sheets) if (SHEET_ID.test(s.spreadsheet_id)) seen.set(s.spreadsheet_id, s.name || '');
+    // Stock only: CheckDesk's sheets and BillDesk's fixed stock sheets. PriceDesk and others can hold sheets that are not stock.
+    for (const s of me.sheets) if (STOCK_APPS.includes(s.app_id) && SHEET_ID.test(s.spreadsheet_id)) seen.set(s.spreadsheet_id, s.name || '');
     if (!seen.size) {
       let saved = [];
       try { saved = JSON.parse(localStorage.getItem(pasteKey()) || '[]'); } catch (e) { saved = []; }
