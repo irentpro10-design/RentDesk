@@ -1,4 +1,5 @@
-/* RentDesk on the phone: view only. Nothing here writes to a Sheet or to the back office.
+/* RentDesk on the phone. The only things it writes are the Found cell of one stock row (found / not found,
+   the same mark CheckDesk uses) and a history line for it. Everything else is view only.
    Sign-in tokens stay in memory, never in browser storage. All data is put on the page with textContent. */
 (() => {
   'use strict';
@@ -8,6 +9,9 @@
   const $ = id => document.getElementById(id);
   const LIMIT = 100;
   const STOCK_APPS = ['renting', 'invoicemaker'];
+  // The tabs where CheckDesk lets a device be ticked (TAB_CFG in apps/renting/app/app.js). Sold and waiting tabs are not in it.
+  const CHECK_TABS = ['thai model', 'th/a,zp/a model', 'foreign model', 'foriegn(ch/a,ll/a...etc) model', 'mismatch colour',
+    'problem phone', 'broken phone', 'visible scratches', 'not for sale', 'รอเช็ค iphone 13'];
   const SHEET_ID = /^[A-Za-z0-9_-]{25,80}$/;
 
   let session = null; // { access, refresh, expires }
@@ -41,7 +45,8 @@
     try { res = await fetch(url, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', ...options }); }
     catch (e) { throw new Problem('เชื่อมต่อไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่', 0); }
     if (!res.ok) throw new Problem('เซิร์ฟเวอร์ไม่รับคำขอ (รหัส ' + res.status + ')', res.status);
-    return res.json();
+    const text = await res.text();
+    return text ? JSON.parse(text) : null;
   }
 
   /* ---------- sign in (Google ID token -> Supabase session) ---------- */
@@ -161,18 +166,20 @@
     }
     if (sheetsToken && Date.now() < sheetsToken.expires) { loadStock(); return; }
     box.append(el('button', { class: 'btn', type: 'button', on: { click: askSheets } }, 'โหลดสต็อกจาก Google Sheets'),
-      note('ครั้งแรก Google จะถามสิทธิ์อ่านชีต (อ่านอย่างเดียว)'));
+      note(can('renting') ? 'ครั้งแรก Google จะถามสิทธิ์อ่านและแก้ไขชีต (เว็บนี้แก้เฉพาะช่อง Found)' : 'ครั้งแรก Google จะถามสิทธิ์อ่านชีต (อ่านอย่างเดียว)'));
   }
 
   function askSheets() {
     const fail = text => { stockStart(); $('stock-state').append(note(text, 'card warn')); };
     if (!tokenClient) {
+      // Edit permission only for people who may tick devices in CheckDesk; everyone else stays read only.
+      const scope = 'https://www.googleapis.com/auth/spreadsheets' + (can('renting') ? '' : '.readonly');
       tokenClient = google.accounts.oauth2.initTokenClient({
         client_id: CFG.googleClientId,
-        scope: 'https://www.googleapis.com/auth/spreadsheets.readonly',
+        scope,
         login_hint: me.email,
         callback: r => {
-          if (!r.access_token) { fail('ยังไม่ได้อนุญาตให้อ่านชีต'); return; }
+          if (!r.access_token || !google.accounts.oauth2.hasGrantedAllScopes(r, scope)) { fail('ยังไม่ได้อนุญาตให้ใช้ชีต'); return; }
           sheetsToken = { access: r.access_token, expires: Date.now() + (Number(r.expires_in) || 3600) * 1000 - 60000 };
           loadStock();
         },
@@ -182,23 +189,28 @@
     tokenClient.requestAccessToken(); // must stay inside the tap, or the phone blocks the window
   }
 
-  const sheetsGet = path => getJson('https://sheets.googleapis.com/v4/spreadsheets/' + path,
-    { headers: { Authorization: 'Bearer ' + sheetsToken.access } });
+  const sheetsCall = (path, options = {}) => getJson('https://sheets.googleapis.com/v4/spreadsheets/' + path,
+    { ...options, headers: { Authorization: 'Bearer ' + sheetsToken.access, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
 
   // Finds the header row (the one with "SN"), then takes every row below it that has a serial number.
-  function parseTab(values, book, tab) {
+  function parseTab(values, book, tab, sheetId) {
     const h = values.slice(0, 10).findIndex(r => r.some(c => String(c).trim().toUpperCase() === 'SN'));
     if (h < 0) return [];
     const heads = values[h].map(c => String(c).trim());
     const snCol = heads.findIndex(c => c.toUpperCase() === 'SN');
+    const foundCol = heads.findIndex(c => c.toLowerCase() === 'found');
+    const checkable = foundCol >= 0 && CHECK_TABS.includes(tab.trim().toLowerCase());
     const out = [];
-    for (const row of values.slice(h + 1)) {
+    for (const [n, row] of values.slice(h + 1).entries()) {
       const sn = String(row[snCol] || '').trim();
       if (!sn || sn.toUpperCase() === 'SN') continue;
       const f = {};
       heads.forEach((name, i) => { const v = String(row[i] === undefined ? '' : row[i]).trim(); if (name && v && i !== snCol) f[name] = v; });
       delete f.Items;
-      out.push({ sn, f, book, tab, text: [sn, sn.replace(/\s/g, ''), tab, ...Object.values(f)].join(' ').toLowerCase() });
+      const mark = foundCol >= 0 ? String(row[foundCol] || '').trim() : '';
+      if (foundCol >= 0) delete f[heads[foundCol]];
+      out.push({ sn, f, book, tab, mark, check: checkable && { id: sheetId, snCol, foundCol, headRow: h + 1, row: h + n + 2 },
+        text: [sn, sn.replace(/\s/g, ''), tab, ...Object.values(f)].join(' ').toLowerCase() });
     }
     return out;
   }
@@ -209,13 +221,13 @@
     const found = [], problems = [], names = [];
     for (const b of books()) {
       try {
-        const meta = await sheetsGet(`${encodeURIComponent(b.id)}?fields=properties.title,sheets.properties(title,hidden)`);
+        const meta = await sheetsCall(`${encodeURIComponent(b.id)}?fields=properties.title,sheets.properties(title,hidden)`);
         const label = (b.name || meta.properties.title || '').replace(/^สต็อก\s*/, '');
         const tabs = (meta.sheets || []).map(s => s.properties).filter(p => !p.hidden).map(p => p.title);
         const query = tabs.map(t => 'ranges=' + encodeURIComponent("'" + t.replace(/'/g, "''") + "'")).join('&');
-        const data = await sheetsGet(`${encodeURIComponent(b.id)}/values:batchGet?${query}`);
+        const data = await sheetsCall(`${encodeURIComponent(b.id)}/values:batchGet?${query}`);
         names.push(label);
-        (data.valueRanges || []).forEach((v, i) => found.push(...parseTab(v.values || [], label, tabs[i])));
+        (data.valueRanges || []).forEach((v, i) => found.push(...parseTab(v.values || [], label, tabs[i], b.id)));
       } catch (e) {
         if (e.status === 401) sheetsToken = null;
         problems.push((b.name || 'ชีต') + ': ' + (e.status === 403 || e.status === 404
@@ -231,6 +243,60 @@
     drawStock();
   }
 
+  const colName = i => (i >= 26 ? colName(Math.floor(i / 26) - 1) : '') + String.fromCharCode(65 + (i % 26));
+  const quoted = tab => "'" + tab.replace(/'/g, "''") + "'";
+  // Same text as CheckDesk writes: "✓ dd/MM HH:mm". An empty cell means not found yet.
+  function stamp() {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Bangkok', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date()).map(x => [x.type, x.value]));
+    return `✓ ${p.day}/${p.month} ${p.hour}:${p.minute}`;
+  }
+
+  async function setFound(d, found) {
+    if (d.busy || found === Boolean(d.mark)) return;
+    if (!found && !window.confirm(`เปลี่ยน ${d.sn} เป็น "ไม่เจอ" ? เครื่องหมาย ${d.mark} จะถูกลบ`)) return;
+    if (!sheetsToken || Date.now() >= sheetsToken.expires) { askSheets(); return; } // tap again once the list is back
+    d.busy = true; d.problem = ''; drawStock();
+    const c = d.check, base = encodeURIComponent(c.id) + '/values';
+    let stale = false;
+    try {
+      // Rows move when someone edits the Sheet: read the row again and make sure it is still this device.
+      const query = [c.headRow, c.row].map(r => 'ranges=' + encodeURIComponent(`${quoted(d.tab)}!${r}:${r}`)).join('&');
+      const [head, row] = (await sheetsCall(`${base}:batchGet?${query}`)).valueRanges.map(v => (v.values && v.values[0]) || []);
+      const cell = (r, i) => String(r[i] === undefined ? '' : r[i]).trim().toLowerCase();
+      if (cell(head, c.snCol) !== 'sn' || cell(head, c.foundCol) !== 'found' || cell(row, c.snCol) !== d.sn.toLowerCase()) {
+        stale = true;
+      } else {
+        const value = found ? stamp() : '';
+        await sheetsCall(`${base}/${encodeURIComponent(`${quoted(d.tab)}!${colName(c.foundCol)}${c.row}`)}?valueInputOption=RAW`,
+          { method: 'PUT', body: JSON.stringify({ values: [[value]] }) });
+        d.mark = value;
+        record(d, found);
+      }
+    } catch (e) {
+      if (e.status === 401) sheetsToken = null;
+      d.problem = e.status === 403 ? 'บันทึกไม่ได้: บัญชี Google นี้ไม่มีสิทธิ์แก้ชีต' : 'บันทึกไม่ได้: ' + e.message;
+    }
+    d.busy = false;
+    if (stale) {
+      await loadStock();
+      $('stock-state').append(note('แถวในชีตถูกย้ายหรือแก้ไป โหลดใหม่แล้ว กรุณากดอีกครั้ง', 'card warn'));
+    } else drawStock();
+  }
+
+  // History for the admin, as the computer does for Sheet writes. No serial numbers in it.
+  function record(d, found) {
+    api('/rest/v1/activity', { method: 'POST', body: JSON.stringify({ email: me.email, app_id: 'renting', action: 'sheet:write',
+      detail: `${d.book} · ${d.tab} (มือถือ: ${found ? 'เจอ' : 'ไม่เจอ'})`.slice(0, 500), devices: 1 }) })
+      .catch(() => { /* the Sheet is already saved; a missing history line must not undo that */ });
+  }
+
+  function foundButtons(d) {
+    const button = (found, label) => el('button', { type: 'button', class: found ? 'yes' : 'no', 'aria-pressed': String(found === Boolean(d.mark)),
+      disabled: d.busy ? '' : null, on: { click: () => setFound(d, found) } }, label);
+    return el('div', { class: 'found' }, button(true, '✓ เจอ'), button(false, '✗ ไม่เจอ'));
+  }
+
   function fill(select, all, list) {
     const keep = select.value;
     select.replaceChildren(el('option', { value: '' }, all), ...list.map(n => el('option', { value: n }, n)));
@@ -238,8 +304,9 @@
   }
 
   function drawStock() {
-    const ws = words($('q').value), book = $('f-book').value, tab = $('f-tab').value;
-    const list = devices.filter(d => (!book || d.book === book) && (!tab || d.tab === tab) && hit(d.text, ws));
+    const ws = words($('q').value), book = $('f-book').value, tab = $('f-tab').value, state = $('f-found').value;
+    const list = devices.filter(d => (!book || d.book === book) && (!tab || d.tab === tab) && hit(d.text, ws)
+      && (!state || (d.check && (state === 'yes') === Boolean(d.mark))));
     const cards = list.slice(0, LIMIT).map(d => {
       const f = d.f, desc = f['Article Description'] || '';
       const rest = Object.entries(f).filter(([k]) => !['Article Description', 'Battery', 'Price'].includes(k));
@@ -249,7 +316,11 @@
         el('div', { class: 'row meta' },
           el('span', null, [d.book, f.Battery && 'แบต ' + f.Battery].filter(Boolean).join(' · ')),
           f.Price && el('span', { class: 'money' }, f.Price)),
-        ...rest.map(([k, v]) => el('div', { class: 'meta' }, k + ': ' + v)));
+        ...rest.map(([k, v]) => el('div', { class: 'meta' }, k + ': ' + v)),
+        d.mark && el('div', { class: 'meta ok' }, 'เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
+        d.check && can('renting') && foundButtons(d),
+        d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
+        d.problem && el('div', { class: 'msg' }, d.problem));
     });
     const count = devices.length ? note(`พบ ${list.length.toLocaleString()} เครื่อง` + (list.length > LIMIT ? ` (แสดง ${LIMIT} แรก พิมพ์ค้นหาให้แคบลง)` : '')) : null;
     $('stock-list').replaceChildren(...[count, ...cards].filter(Boolean));
@@ -335,6 +406,7 @@
   $('q').addEventListener('input', drawStock);
   $('f-book').addEventListener('change', drawStock);
   $('f-tab').addEventListener('change', drawStock);
+  $('f-found').addEventListener('change', drawStock);
   $('bq').addEventListener('input', drawBills);
   $('pq').addEventListener('input', drawPay);
   $('p-all').addEventListener('change', drawPay);
