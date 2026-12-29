@@ -3,8 +3,8 @@
 // short-lived access token and keeps it in memory. What a person may do is still decided by row level security.
 
 // Both values are public by design; no secret is needed here.
-const SUPABASE_URL = 'https://vlotgrvmwstfwgpgtkvp.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_l1nvIWZGWabe2VcUFBLy3w_cAJWvDmP';
+export const SUPABASE_URL = 'https://vlotgrvmwstfwgpgtkvp.supabase.co';
+export const SUPABASE_KEY = 'sb_publishable_l1nvIWZGWabe2VcUFBLy3w_cAJWvDmP';
 const COOKIE = '__Host-rd_rt';
 const KEEP_SECONDS = 30 * 24 * 3600; // counted from the last use
 
@@ -38,7 +38,23 @@ async function grant(request, type, body, what) {
   return reply({ access_token: out.access_token, expires_in: out.expires_in }, 200, cookieFor(out.refresh_token, KEEP_SECONDS));
 }
 
-// sign in with Google's ID token
+// Employee number and password. The database hands back the address only when the password is right, and locks the
+// number after five wrong tries; the answer is the same whether or not the number exists.
+async function byPassword(request, body) {
+  const id = typeof body.staff_id === 'string' && /^(?:rd)?0*([1-9]\d{0,5})$/i.exec(body.staff_id);
+  if (!id || typeof body.password !== 'string' || !body.password || new TextEncoder().encode(body.password).length > 72) return reply({ error: 'bad_request' }, 400);
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/staff_login`, { method: 'POST', headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ p_no: Number(id[1]), p_password: body.password }) });
+  if (!res.ok) return reply({ error: 'unavailable' }, 502);
+  const email = await res.json();
+  if (!email) {
+    console.log(JSON.stringify({ event: 'password_failed', id: request.headers.get('cf-ray') || '', at: new Date().toISOString() }));
+    return reply({ error: 'refused' }, 401);
+  }
+  return grant(request, 'password', { email, password: body.password }, 'password');
+}
+
+// sign in with Google's ID token, or with employee number and password
 export async function onRequestPost({ request }) {
   if (!ownPage(request)) return reply({ error: 'origin' }, 403);
   if (!(request.headers.get('Content-Type') || '').startsWith('application/json')) return reply({ error: 'type' }, 415);
@@ -46,7 +62,9 @@ export async function onRequestPost({ request }) {
   if (text.length > 8192) return reply({ error: 'too_large' }, 413);
   let body;
   try { body = JSON.parse(text); } catch (e) { return reply({ error: 'bad_request' }, 400); }
-  const valid = body && typeof body === 'object' && Object.keys(body).sort().join() === 'id_token,nonce'
+  const keys = body && typeof body === 'object' ? Object.keys(body).sort().join() : '';
+  if (keys === 'password,staff_id') return byPassword(request, body);
+  const valid = keys === 'id_token,nonce'
     && typeof body.id_token === 'string' && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(body.id_token)
     && typeof body.nonce === 'string' && /^[0-9a-f]{32}$/.test(body.nonce);
   if (!valid) return reply({ error: 'bad_request' }, 400);

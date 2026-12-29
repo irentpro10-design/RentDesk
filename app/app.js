@@ -184,6 +184,7 @@
     $('signin').hidden = true;
     document.body.classList.remove('signed-out');
     $('account').hidden = !(CFG.staff || CFG.shopAccount);
+    if (CFG.shopAccount) sheetsToken = { access: '', expires: Infinity };
     $('nav').hidden = false;
     $('logout').hidden = false;
     $('reload').hidden = false;
@@ -347,6 +348,7 @@
   let afterSheets = null; // what to do once Google has answered
   function askSheets(then) {
     afterSheets = typeof then === 'function' ? then : loadStock;
+    if (CFG.shopAccount) { sheetsToken = { access: '', expires: Infinity }; afterSheets(); return; }
     const fail = text => {
       if (current === 'manage') { manageStart(); $('manage-state').append(note(text, 'card warn')); }
       else if (current === 'finds') { drawFinds(); $('finds-view').prepend(note(text, 'card warn')); }
@@ -371,8 +373,19 @@
     tokenClient.requestAccessToken(); // must stay inside the tap, or the phone blocks the window
   }
 
-  const sheetsCall = (path, options = {}) => getJson('https://sheets.googleapis.com/v4/spreadsheets/' + path,
-    { ...options, headers: { Authorization: 'Bearer ' + sheetsToken.access, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
+  // With the shop account the site's own server opens the Sheets, after checking this person's rights; no Google window.
+  async function sheetsCall(path, options = {}) {
+    const type = options.body ? { 'Content-Type': 'application/json' } : {};
+    if (!CFG.shopAccount) return getJson('https://sheets.googleapis.com/v4/spreadsheets/' + path,
+      { ...options, headers: { Authorization: 'Bearer ' + sheetsToken.access, ...type } });
+    if (Date.now() > session.expires - 60000) await renew();
+    try { return await getJson('/api/sheets/' + path, { ...options, headers: { Authorization: 'Bearer ' + session.access, ...type } }); }
+    catch (e) {
+      if (e.status === 401) throw new Problem('หมดเวลาเข้าสู่ระบบ ออกจากระบบแล้วเข้าใหม่', 403);
+      if (e.status === 403 || e.status === 404) throw new Problem('เปิดชีตนี้ไม่ได้ (บัญชีคุณไม่มีสิทธิ์ หรือชีตยังไม่ได้แชร์ให้บัญชีกลาง)', e.status);
+      throw e;
+    }
+  }
 
   // Finds the header row (the one with "SN"), then takes every row below it that has a serial number.
   function parseTab(values, book, tab, sheetId) {
@@ -478,6 +491,7 @@
 
   // History for the admin, as the computer does for Sheet writes. No serial numbers in it.
   function history(detail, count) {
+    if (CFG.shopAccount) return; // the site's server records each write itself
     api('/rest/v1/activity', { method: 'POST', body: JSON.stringify({ email: me.email, app_id: 'renting', action: 'sheet:write',
       detail: detail.slice(0, 500), devices: count }) })
       .catch(() => { /* the Sheet is already saved; a missing history line must not undo that */ });
