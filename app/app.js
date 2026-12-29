@@ -128,7 +128,7 @@
   async function logout() {
     const access = session && session.access;
     if (me) localStorage.removeItem(cacheKey());
-    session = me = sheetsToken = null;
+    session = me = sheetsToken = driveToken = null;
     if (window.google) google.accounts.id.disableAutoSelect();
     try {
       if (CFG.sessionPath) await server('DELETE', null, access ? { Authorization: 'Bearer ' + access } : {});
@@ -382,12 +382,13 @@
 
   function cardButtons(d) {
     const tick = d.check && can('renting');
-    if (!tick && !can('renting') && !CFG.photos) return null;
+    if (!tick && !can('renting')) return null;
     const mark = (found, label) => el('button', { type: 'button', class: found ? 'yes' : 'no', 'aria-pressed': String(found === Boolean(d.mark)),
       disabled: d.busy ? '' : null, on: { click: () => setFound(d, found) } }, label);
     const tool = (name, path, run) => el('button', { type: 'button', class: 'icon', 'aria-label': name, on: { click: run } }, svg(path));
     return el('div', { class: 'found' }, tick && mark(true, '✓ เจอ'), tick && mark(false, '✕ ไม่เจอ'),
-      can('renting') && tool('แก้ไข', PENCIL, () => manage(d.sn)), CFG.photos && tool('รูป', CAMERA, () => photos(d)));
+      can('renting') && tool('แก้ไข', PENCIL, () => manage(d.sn)),
+      CFG.photos && can('renting') && el('button', { type: 'button', class: 'icon', 'aria-label': 'รูป', on: { click: () => photos(d) } }, svg(CAMERA), d.mark ? el('span', null, 'ถ่ายรูป') : null));
   }
 
   function stockCard(d) {
@@ -400,7 +401,7 @@
       el('div', { class: 'row' }, el('span', { class: 'sn' }, d.sn), el('span', { class: 'chip' }, d.tab)),
       el('div', { class: 'tags' }, tag(d.book), f.Battery && tag('แบต ' + f.Battery),
         tag(lock, /unlock/i.test(lock) ? 'green' : /lock/i.test(lock) ? 'red' : ''), tag(f['Keep Place'])),
-      ...rest.map(([k, v]) => el('div', { class: 'meta' }, k + ': ' + v)),
+      ...rest.map(([k, v]) => el('div', { class: 'meta' }, ...(k === PHOTO_HEAD && folderLinks(v).length ? folderLinks(v) : [k + ': ' + v]))),
       d.mark && el('div', { class: 'meta ok' }, 'เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
       d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
       d.problem && el('div', { class: 'msg' }, d.problem),
@@ -522,7 +523,8 @@
         el('div', { class: 'tags' }, item.battery && tag('แบต ' + item.battery), item.box && tag('มีกล่อง')),
         d && d.mark && el('div', { class: 'meta ok' }, 'ในชีต: เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
         d && d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
-        d && d.problem && el('div', { class: 'msg' }, d.problem)));
+        d && d.problem && el('div', { class: 'msg' }, d.problem),
+        d && CFG.photos && can('renting') && el('button', { type: 'button', class: 'link', on: { click: () => photos(d) } }, 'รูปเครื่องนี้')));
   }
 
   function drawList(list) {
@@ -624,37 +626,147 @@
     }), status, results);
   }
 
-  /* ---------- device photos, kept in the back office; the server decides who may see and add them ---------- */
-  const photoProblem = e => ({ 401: 'บัญชีนี้ไม่มีสิทธิ์', 403: 'บัญชีนี้ไม่มีสิทธิ์', 409: 'เครื่องนี้มีรูปครบ 8 รูปแล้ว',
-    429: 'อัปรูปถี่เกินไป รอ 1 นาที', 507: 'พื้นที่เก็บรูปเต็ม ลบรูปเก่าก่อน' }[e.status] || e.message || 'ทำรายการไม่สำเร็จ');
+  /* ---------- device photos: files in Google Drive, the folder's link in the device's own row ---------- */
+  const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'; // only files and folders this site itself made
+  const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
+  const ROOT_FOLDER = 'RentDesk รูปเครื่อง', FOLDER = 'application/vnd.google-apps.folder', PHOTO_HEAD = 'รูป';
+  const FOLDER_URL = /https:\/\/drive\.google\.com\/drive\/folders\/[A-Za-z0-9_-]{10,80}/g;
+  let driveToken = null, photoClient = null, photoThen = null, photoFail = null;
+  const driveLive = () => Boolean(driveToken) && Date.now() < driveToken.expires;
+  const folderLinks = text => (String(text || '').match(FOLDER_URL) || []).map((href, i, all) =>
+    el('a', { class: 'drivelink', href, target: '_blank', rel: 'noopener noreferrer' }, 'เปิดรูปใน Drive' + (all.length > 1 ? ' ' + (i + 1) : '')));
+
+  function askDrive(then, fail) {
+    photoThen = then; photoFail = fail;
+    if (!photoClient) {
+      photoClient = google.accounts.oauth2.initTokenClient({
+        client_id: CFG.googleClientId,
+        scope: SHEETS_SCOPE + ' ' + DRIVE_SCOPE,
+        login_hint: me.email,
+        prompt: '',
+        callback: r => {
+          if (!r.access_token || !google.accounts.oauth2.hasGrantedAllScopes(r, SHEETS_SCOPE, DRIVE_SCOPE)) { photoFail(new Problem('ยังไม่ได้อนุญาตให้เก็บรูปใน Drive', 403)); return; }
+          sheetsToken = driveToken = { access: r.access_token, expires: Date.now() + (Number(r.expires_in) || 3600) * 1000 - 60000 };
+          photoThen();
+        },
+        error_callback: () => photoFail(new Problem('หน้าต่าง Google ถูกปิดหรือถูกบล็อก กดอีกครั้ง', 0))
+      });
+    }
+    photoClient.requestAccessToken(); // must stay inside the tap
+  }
+
+  async function drive(path, options = {}, as = 'json') {
+    let res;
+    try {
+      res = await fetch('https://www.googleapis.com/' + path, { cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+        ...options, headers: { Authorization: 'Bearer ' + driveToken.access, ...options.headers } });
+    } catch (e) { throw new Problem('เชื่อมต่อไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่', 0); }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      if (res.status === 401) driveToken = sheetsToken = null;
+      throw new Problem(/accessNotConfigured|SERVICE_DISABLED/.test(text) ? 'ยังไม่ได้เปิด Google Drive API ในโปรเจกต์ Google Cloud'
+        : res.status === 401 ? 'หมดเวลา ปิดแล้วเปิดใหม่' : 'Google Drive ไม่รับคำขอ (รหัส ' + res.status + ')', res.status);
+    }
+    return as === 'blob' ? res.blob() : res.json();
+  }
+
+  const list = async (q, fields) => (await drive(`drive/v3/files?pageSize=100&orderBy=createdTime&fields=files(${fields})&q=` + encodeURIComponent(q))).files;
+  const findFolder = async (name, parent) => {
+    const found = await list(`name = '${name}' and mimeType = '${FOLDER}' and trashed = false and 'me' in owners` + (parent ? ` and '${parent}' in parents` : ''), 'id');
+    return found.length ? found[0].id : '';
+  };
+  const makeFolder = async (name, parent) => (await drive('drive/v3/files?fields=id', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mimeType: FOLDER, ...(parent ? { parents: [parent] } : {}) }) })).id;
+
+  function uploadJpeg(folder, name, base64) {
+    const edge = 'rd' + hex(crypto.getRandomValues(new Uint8Array(12)));
+    const meta = JSON.stringify({ name, mimeType: 'image/jpeg', parents: [folder] });
+    const body = new Blob([`--${edge}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${edge}\r\nContent-Type: image/jpeg\r\n\r\n`,
+      Uint8Array.from(atob(base64), c => c.charCodeAt(0)), `\r\n--${edge}--`]);
+    return drive('upload/drive/v3/files?uploadType=multipart&fields=id', { method: 'POST', headers: { 'Content-Type': 'multipart/related; boundary=' + edge }, body });
+  }
+
+  // Adds the folder's link to the device's row, under "รูป". The row is found by its serial number as the tab is now.
+  // A tab without that column gets it after the last used column, so nothing already there is written over.
+  async function linkPhotos(d, link) {
+    const id = encodeURIComponent(d.sheet), tab = quoted(d.tab);
+    const values = (await sheetsCall(`${id}/values/${encodeURIComponent(tab)}`)).values || [];
+    const text = (r, i) => String((values[r] || [])[i] === undefined ? '' : values[r][i]).trim();
+    const h = values.slice(0, 10).findIndex(r => r.some(c => String(c).trim().toUpperCase() === 'SN'));
+    const snCol = h < 0 ? -1 : values[h].findIndex(c => String(c).trim().toUpperCase() === 'SN');
+    const rows = values.map((r, i) => i).filter(i => h >= 0 && i > h && text(i, snCol).toLowerCase() === d.sn.toLowerCase());
+    if (rows.length !== 1) throw new Problem('รูปขึ้น Drive แล้ว แต่ใส่ลิงก์ในชีตไม่ได้ เพราะหาแถวของเครื่องนี้ไม่เจอหรือมีซ้ำ', 409);
+    let col = values[h].findIndex(c => String(c).trim() === PHOTO_HEAD);
+    const writes = [];
+    if (col < 0) {
+      col = Math.max(...values.map(r => r.length));
+      const meta = await sheetsCall(`${id}?fields=sheets.properties(title,sheetId,gridProperties.columnCount)`);
+      const props = meta.sheets.map(x => x.properties).find(x => x.title === d.tab);
+      if (col >= props.gridProperties.columnCount) await sheetsCall(`${id}:batchUpdate`, { method: 'POST',
+        body: JSON.stringify({ requests: [{ appendDimension: { sheetId: props.sheetId, dimension: 'COLUMNS', length: col + 1 - props.gridProperties.columnCount } }] }) });
+      writes.push({ range: `${tab}!${colName(col)}${h + 1}`, values: [[PHOTO_HEAD]] });
+    }
+    const old = text(rows[0], col), next = old.includes(link) ? old : old ? old + '\n' + link : link;
+    if (next !== old) writes.push({ range: `${tab}!${colName(col)}${rows[0] + 1}`, values: [[next]] });
+    if (writes.length) await sheetsCall(`${id}/values:batchUpdate`, { method: 'POST', body: JSON.stringify({ valueInputOption: 'RAW', data: writes }) });
+    d.f[PHOTO_HEAD] = next;
+  }
 
   function photos(d) {
-    const sn = RD_SCAN.norm(d.sn);
-    const status = el('div', { class: 'note' }, 'กำลังโหลดรูป…');
-    const grid = el('div', { class: 'photos' });
-    const load = async () => {
+    const sn = d.sn.replace(/\s/g, '');
+    const status = el('div', { class: 'note' }), links = el('div'), actions = el('div'), grid = el('div', { class: 'photos' });
+    const showLinks = () => links.replaceChildren(...folderLinks(d.f[PHOTO_HEAD]));
+    const fail = e => { status.textContent = e.message || 'ทำรายการไม่สำเร็จ'; draw(); };
+    let busy = false;
+
+    async function load() {
+      status.textContent = 'กำลังโหลดรูป…';
       try {
-        const rows = await api(`/rest/v1/device_photos?select=id,image,created_by,created_at&sn=eq.${encodeURIComponent(sn)}&order=created_at`);
-        grid.replaceChildren(...rows.filter(r => /^[A-Za-z0-9+/]+={0,2}$/.test(r.image)).map(figure));
-        status.textContent = rows.length ? `${rows.length} รูป` : 'ยังไม่มีรูปของเครื่องนี้';
-      } catch (e) { status.textContent = photoProblem(e); }
-    };
-    const figure = r => el('figure', null,
-      el('img', { src: 'data:image/jpeg;base64,' + r.image, alt: 'รูปเครื่อง ' + d.sn }),
-      el('figcaption', { class: 'meta' }, thDate(r.created_at)),
-      (me.admin || (can('renting') && r.created_by === me.email.toLowerCase())) && el('button', { type: 'button', on: { click: async () => {
-        if (!window.confirm('ลบรูปนี้?')) return;
-        try { await api(`/rest/v1/device_photos?id=eq.${encodeURIComponent(r.id)}`, { method: 'DELETE' }); await load(); }
-        catch (e) { status.textContent = photoProblem(e); }
-      } } }, 'ลบ'));
-    panel('รูปเครื่อง ' + d.sn, can('renting') && pickPhoto(async file => {
+        const root = await findFolder(ROOT_FOLDER), folder = root && await findFolder(sn, root);
+        const files = folder ? await list(`'${folder}' in parents and trashed = false`, 'id') : [];
+        grid.replaceChildren(...await Promise.all(files.map(figure)));
+        status.textContent = files.length ? `${files.length} รูป` : 'ยังไม่มีรูปที่บัญชีนี้อัปของเครื่องนี้';
+      } catch (e) { fail(e); }
+    }
+    async function figure(file) {
+      const url = URL.createObjectURL(await drive(`drive/v3/files/${encodeURIComponent(file.id)}?alt=media`, {}, 'blob'));
+      return el('figure', null, el('img', { src: url, alt: 'รูปเครื่อง ' + d.sn }),
+        el('button', { type: 'button', on: { click: async () => {
+          if (!window.confirm('ย้ายรูปนี้ไปถังขยะของ Drive?')) return;
+          try { await drive(`drive/v3/files/${encodeURIComponent(file.id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' }); await load(); }
+          catch (e) { fail(e); }
+        } } }, 'ลบ'));
+    }
+    async function add(picked) {
+      if (busy) return;
+      busy = true;
       status.textContent = 'กำลังอัปรูป…';
       try {
-        await api('/rest/v1/device_photos', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ sn, image: await RD_SCAN.shrink(file) }) });
+        const image = await RD_SCAN.shrink(picked); // re-encoded here, so no location or camera data goes with it
+        const root = await findFolder(ROOT_FOLDER) || await makeFolder(ROOT_FOLDER);
+        const folder = await findFolder(sn, root) || await makeFolder(sn, root);
+        await uploadJpeg(folder, `${sn}_${Date.now()}.jpg`, image);
+        await linkPhotos(d, 'https://drive.google.com/drive/folders/' + folder);
+        history(`${d.book} · ${d.tab} (มือถือ: เพิ่มรูป)`, 1);
+        saveCache(Array.from($('f-book').options, o => o.value).filter(Boolean));
+        showLinks();
+        drawStock();
         await load();
-      } catch (e) { status.textContent = photoProblem(e); }
-    }), status, grid);
-    load();
+      } catch (e) { fail(e); }
+      busy = false;
+    }
+    // Photos belong to whoever uploads them: the shop's own account does it, so they do not leave with a staff account.
+    function draw() {
+      actions.replaceChildren(!me.admin ? note('ตอนนี้ให้บัญชีผู้ดูแลร้านเป็นคนอัปรูป')
+        : driveLive() ? pickPhoto(add)
+        : el('button', { type: 'button', class: 'btn', on: { click: () => askDrive(() => { draw(); load(); }, fail) } }, 'อนุญาตเก็บรูปใน Google Drive'));
+    }
+
+    showLinks();
+    panel('รูปเครื่อง ' + d.sn, links, actions, status, grid);
+    if (!/^[A-Za-z0-9-]{4,40}$/.test(sn)) { status.textContent = 'Serial ของเครื่องนี้มีอักขระที่ใช้ตั้งชื่อโฟลเดอร์ไม่ได้ แก้ในชีตก่อน'; return; }
+    draw();
+    if (me.admin && driveLive()) load();
   }
 
   /* ---------- add and edit: CheckDesk itself runs in a frame and asks this page for the Sheets ---------- */
