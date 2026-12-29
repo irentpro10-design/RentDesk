@@ -191,6 +191,12 @@
     const allowed = { stock: can(...STOCK_APPS), finds: can(...STOCK_APPS), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk'), manage: can('renting') };
     document.querySelectorAll('#nav button').forEach(b => { b.hidden = !allowed[b.dataset.tab]; });
     open(Object.keys(allowed).find(k => allowed[k]));
+    // a link from the Sheet: ?photos=SERIAL opens that device's photos once signed in
+    const wanted = new URLSearchParams(location.search).get('photos') || '';
+    if (CFG.photos && allowed.stock && /^[A-Z0-9]{6,20}$/.test(wanted)) {
+      window.history.replaceState(null, '', location.pathname);
+      photos({ sn: wanted });
+    }
   }
 
   /* ---------- my account, and the employee list for administrators ---------- */
@@ -522,14 +528,14 @@
     if (!tick && !can('renting') && !CFG.photos) return null;
     const mark = (found, label) => el('button', { type: 'button', class: found ? 'yes' : 'no', 'aria-pressed': String(found === Boolean(d.mark)),
       disabled: d.busy ? '' : null, on: { click: () => setFound(d, found) } }, label);
-    const tool = (name, path, run) => el('button', { type: 'button', class: 'icon', 'aria-label': name, on: { click: run } }, svg(path));
+    const tool = (name, path, run, label) => el('button', { type: 'button', class: 'icon', 'aria-label': name, on: { click: run } }, svg(path), label && el('span', null, label));
     return el('div', { class: 'found' }, tick && mark(true, '✓ เจอ'), tick && mark(false, '✕ ไม่เจอ'),
-      can('renting') && tool('แก้ไข', PENCIL, () => manage(d.sn)), CFG.photos && tool('รูป', CAMERA, () => photos(d)));
+      can('renting') && tool('แก้ไข', PENCIL, () => manage(d.sn)), CFG.photos && tool('รูป', CAMERA, () => photos(d), d.mark && can('renting') && 'ถ่ายรูป'));
   }
 
   function stockCard(d) {
     const f = d.f, lock = f['Unlock Status'] || '';
-    const rest = Object.entries(f).filter(([k]) => !['Article Description', 'Battery', 'Price', 'Unlock Status', 'Keep Place'].includes(k));
+    const rest = Object.entries(f).filter(([k]) => !['Article Description', 'Battery', 'Price', 'Unlock Status', 'Keep Place', PHOTO_HEAD].includes(k));
     return el('div', { class: 'card' },
       picking && el('label', { class: 'pickrow' }, el('input', { type: 'checkbox', checked: picking.has(devKey(d)) ? '' : null,
         on: { change: e => { picking[e.target.checked ? 'add' : 'delete'](devKey(d)); drawPickBar(); } } }), 'เลือกเข้ารายการ'),
@@ -660,7 +666,8 @@
         el('div', { class: 'tags' }, item.battery && tag('แบต ' + item.battery), item.box && tag('มีกล่อง')),
         d && d.mark && el('div', { class: 'meta ok' }, 'ในชีต: เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
         d && d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
-        d && d.problem && el('div', { class: 'msg' }, d.problem)));
+        d && d.problem && el('div', { class: 'msg' }, d.problem),
+        d && CFG.photos && can('renting') && el('button', { type: 'button', class: 'link', on: { click: () => photos(d) } }, 'รูปเครื่องนี้')));
   }
 
   function drawList(list) {
@@ -766,6 +773,31 @@
   const photoProblem = e => ({ 401: 'บัญชีนี้ไม่มีสิทธิ์', 403: 'บัญชีนี้ไม่มีสิทธิ์', 409: 'เครื่องนี้มีรูปครบ 8 รูปแล้ว',
     429: 'อัปรูปถี่เกินไป รอ 1 นาที', 507: 'พื้นที่เก็บรูปเต็ม ลบรูปเก่าก่อน' }[e.status] || e.message || 'ทำรายการไม่สำเร็จ');
 
+  const PHOTO_HEAD = 'รูป';
+  // The device's row gets a link that opens its photos on this site, after sign-in. The column goes after the last one.
+  async function linkPhotos(d, sn) {
+    const id = encodeURIComponent(d.sheet), tab = quoted(d.tab), base = id + '/values/';
+    const values = (await sheetsCall(base + encodeURIComponent(tab))).values || [];
+    const text = (r, i) => String((values[r] || [])[i] === undefined ? '' : values[r][i]).trim();
+    const h = values.slice(0, 10).findIndex(r => r.some(c => String(c).trim().toUpperCase() === 'SN'));
+    const snCol = h < 0 ? -1 : values[h].findIndex(c => String(c).trim().toUpperCase() === 'SN');
+    const rows = values.map((r, i) => i).filter(i => h >= 0 && i > h && text(i, snCol).toLowerCase() === d.sn.toLowerCase());
+    if (rows.length !== 1) throw new Problem('หาแถวของเครื่องนี้ในชีตไม่เจอแน่ชัด');
+    const put = (col, row, value) => sheetsCall(`${base}${encodeURIComponent(`${tab}!${colName(col)}${row + 1}`)}?valueInputOption=RAW`,
+      { method: 'PUT', body: JSON.stringify({ values: [[value]] }) });
+    let col = values[h].findIndex(c => String(c).trim() === PHOTO_HEAD);
+    if (col < 0) {
+      col = Math.max(...values.map(r => r.length));
+      const meta = await sheetsCall(`${id}?fields=sheets.properties(title,sheetId,gridProperties.columnCount)`);
+      const props = meta.sheets.map(x => x.properties).find(x => x.title === d.tab);
+      if (col >= props.gridProperties.columnCount) await sheetsCall(id + ':batchUpdate', { method: 'POST',
+        body: JSON.stringify({ requests: [{ appendDimension: { sheetId: props.sheetId, dimension: 'COLUMNS', length: col + 1 - props.gridProperties.columnCount } }] }) });
+      await put(col, h, PHOTO_HEAD);
+    }
+    const link = (CFG.siteUrl || location.origin + location.pathname) + '?photos=' + sn;
+    if (text(rows[0], col) !== link) await put(col, rows[0], link);
+  }
+
   function photos(d) {
     const sn = RD_SCAN.norm(d.sn);
     const status = el('div', { class: 'note' }, 'กำลังโหลดรูป…');
@@ -779,7 +811,7 @@
     };
     const figure = r => el('figure', null,
       el('img', { src: 'data:image/jpeg;base64,' + r.image, alt: 'รูปเครื่อง ' + d.sn }),
-      el('figcaption', { class: 'meta' }, thDate(r.created_at)),
+      el('figcaption', { class: 'meta' }, thDate(localDay(r.created_at))),
       (me.admin || (can('renting') && r.created_by === me.email.toLowerCase())) && el('button', { type: 'button', on: { click: async () => {
         if (!window.confirm('ลบรูปนี้?')) return;
         try { await api(`/rest/v1/device_photos?id=eq.${encodeURIComponent(r.id)}`, { method: 'DELETE' }); await load(); }
@@ -790,7 +822,15 @@
       try {
         await api('/rest/v1/device_photos', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ sn, image: await RD_SCAN.shrink(file) }) });
         await load();
-      } catch (e) { status.textContent = photoProblem(e); }
+      } catch (e) { status.textContent = photoProblem(e); return; }
+      if (!d.sheet) return; // opened from the link: it is in the Sheet already
+      const saved = status.textContent;
+      status.textContent = 'กำลังใส่ลิงก์รูปในชีต…';
+      try {
+        if (!sheetsLive()) throw new Problem('ยังไม่ได้เชื่อมชีต');
+        await linkPhotos(d, sn);
+        status.textContent = saved + ' · ใส่ลิงก์ในชีตแล้ว';
+      } catch (e) { status.textContent = `${saved} · รูปบันทึกแล้ว แต่ใส่ลิงก์ในชีตไม่สำเร็จ: ${e.message}`; }
     }), status, grid);
     load();
   }

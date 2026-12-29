@@ -70,7 +70,7 @@ function checkBody(method, text) {
   if (method === 'PUT') {
     const ok = Object.keys(body).join() === 'values' && Array.isArray(body.values) && body.values.length === 1 && Array.isArray(body.values[0])
       && body.values[0].length === 1 && typeof body.values[0][0] === 'string' && body.values[0][0].length <= 100;
-    return ok ? { what: 'ติ๊กช่อง Found' } : null;
+    return ok ? { what: 'เขียน 1 ช่อง' } : null;
   }
   const list = body.requests;
   if (Object.keys(body).join() !== 'requests' || !Array.isArray(list) || !list.length || list.length > 500) return null;
@@ -79,6 +79,8 @@ function checkBody(method, text) {
   JSON.stringify(list, (k, v) => { if (k === 'formulaValue' && OUTSIDE.test(String(v))) outside = true; return v; });
   return outside ? null : { what: `${list.length} คำสั่ง (${[...new Set(list.map(r => Object.keys(r)[0]))].join(', ')})` };
 }
+
+const cellName = path => { try { return decodeURIComponent(path.slice(path.lastIndexOf('/') + 1)).slice(0, 80); } catch (e) { return ''; } };
 
 export async function onRequest({ request, env, waitUntil }) {
   const url = new URL(request.url), rest = url.pathname.slice('/api/sheets/'.length), method = request.method;
@@ -127,7 +129,7 @@ export async function onRequest({ request, env, waitUntil }) {
   if (writing) { // who changed the Sheet: its own history shows only the shop account
     const log = fetch(`${SUPABASE_URL}/rest/v1/activity`, { method: 'POST',
       headers: { apikey: SUPABASE_KEY, Authorization: who.auth, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
-      body: JSON.stringify({ email: who.email, app_id: 'renting', action: 'web:sheet_write', detail: `${String(sheet.name).slice(0, 100)}: ${change.what}`.slice(0, 500) }) })
+      body: JSON.stringify({ email: who.email, app_id: 'renting', action: 'web:sheet_write', detail: `${String(sheet.name).slice(0, 100)}: ${change.what} ${method === 'PUT' ? cellName(rest) : ''}`.trim().slice(0, 500) }) })
       .catch(() => note('audit_failed', request));
     if (waitUntil) waitUntil(log); else await log;
   }

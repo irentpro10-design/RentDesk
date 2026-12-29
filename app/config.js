@@ -9,7 +9,7 @@ window.RD_CONFIG = Object.freeze({
   sessionPath: location.hostname.endsWith('.github.io') ? '' : '/api/session',
   // The site's address after the move, e.g. 'https://name.example/'. When set, the old GitHub address forwards there.
   siteUrl: 'https://rentdesk-th.pages.dev/',
-  photos: false, // device photos: waiting for the choice of where to keep them
+  photos: true, // device photos, kept in the back office; the Sheet row gets a link
   staff: true, // sign-up and the employee list
   shopAccount: true // password sign-in, Sheets read by the site: needs GOOGLE_SA_KEY and the staff_login function
 });
