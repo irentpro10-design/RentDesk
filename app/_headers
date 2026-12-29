@@ -1,0 +1,8 @@
+# Read by Cloudflare Pages: real HTTP security headers, which GitHub Pages cannot set.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000
+  X-Frame-Options: SAMEORIGIN
+  Content-Security-Policy: frame-ancestors 'self'
+  Permissions-Policy: geolocation=(), microphone=()

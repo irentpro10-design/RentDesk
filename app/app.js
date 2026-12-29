@@ -7,6 +7,7 @@
   if (window.top !== window.self) return; // never run inside someone else's frame
 
   const CFG = window.RD_CONFIG;
+  if (CFG.siteUrl && location.hostname.endsWith('.github.io')) { location.replace(CFG.siteUrl + location.search); return; }
   const $ = id => document.getElementById(id);
   const LIMIT = 100;
   const STOCK_APPS = ['renting', 'invoicemaker'];
@@ -62,15 +63,24 @@
     google.accounts.id.prompt(); // not offered on iPhone browsers: the button stays the way in there
   }
 
+  // On a host with server functions the long-lived token is kept in a cookie this page cannot read.
+  const server = (method, body, headers) => getJson(CFG.sessionPath, { method, credentials: 'same-origin', referrerPolicy: 'same-origin',
+    headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, body: body && JSON.stringify(body) });
+
   async function auth(grant, body) {
-    const out = await getJson(`${CFG.supabaseUrl}/auth/v1/token?grant_type=${grant}`,
-      { method: 'POST', headers: { apikey: CFG.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const out = CFG.sessionPath
+      ? await (grant === 'id_token' ? server('POST', { id_token: body.id_token, nonce: body.nonce }) : server('PUT'))
+      : await getJson(`${CFG.supabaseUrl}/auth/v1/token?grant_type=${grant}`,
+        { method: 'POST', headers: { apikey: CFG.supabaseKey, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     session = { access: out.access_token, refresh: out.refresh_token, expires: Date.now() + (out.expires_in || 3600) * 1000 };
   }
 
+  let refreshing = null; // one renewal at a time: each one replaces the token
+  const renew = () => refreshing || (refreshing = auth('refresh_token', { refresh_token: session && session.refresh }).finally(() => { refreshing = null; }));
+
   async function api(path, options = {}) {
     if (!session) throw new Problem('ยังไม่ได้เข้าสู่ระบบ', 401);
-    if (Date.now() > session.expires - 60000) await auth('refresh_token', { refresh_token: session.refresh });
+    if (Date.now() > session.expires - 60000) await renew();
     return getJson(CFG.supabaseUrl + path, { ...options,
       headers: { apikey: CFG.supabaseKey, Authorization: 'Bearer ' + session.access, 'Content-Type': 'application/json', ...options.headers } });
   }
@@ -89,7 +99,7 @@
     const msg = $('signin-msg');
     msg.textContent = '';
     try {
-      await auth('id_token', { provider: 'google', id_token: idToken, nonce });
+      if (idToken) await auth('id_token', { provider: 'google', id_token: idToken, nonce });
       const who = await api('/rest/v1/rpc/whoami', { method: 'POST', body: '{}' });
       if (!who.member || !who.member.active) {
         session = null;
@@ -120,10 +130,10 @@
     if (me) localStorage.removeItem(cacheKey());
     session = me = sheetsToken = null;
     if (window.google) google.accounts.id.disableAutoSelect();
-    if (access) {
-      try { await fetch(CFG.supabaseUrl + '/auth/v1/logout?scope=local', { method: 'POST', headers: { apikey: CFG.supabaseKey, Authorization: 'Bearer ' + access } }); }
-      catch (e) { /* the page is reloaded below, which drops the session either way */ }
-    }
+    try {
+      if (CFG.sessionPath) await server('DELETE', null, access ? { Authorization: 'Bearer ' + access } : {});
+      else if (access) await fetch(CFG.supabaseUrl + '/auth/v1/logout?scope=local', { method: 'POST', headers: { apikey: CFG.supabaseKey, Authorization: 'Bearer ' + access } });
+    } catch (e) { /* the page is reloaded below, which drops the session either way */ }
     location.reload();
   }
 
@@ -863,5 +873,14 @@
   document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.tab === 'manage' && current !== 'manage') manage('', true); else open(b.dataset.tab);
   }));
-  setupGoogle();
+  // a person who signed in before is let straight in where the host keeps the sign-in cookie
+  async function start() {
+    if (CFG.sessionPath) {
+      $('signin-msg').textContent = 'กำลังเข้าสู่ระบบ…';
+      try { await auth('refresh_token', {}); await signedIn(); if (me) return; } catch (e) { session = null; }
+      $('signin-msg').textContent = '';
+    }
+    setupGoogle();
+  }
+  start();
 })();
