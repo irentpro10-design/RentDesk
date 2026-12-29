@@ -11,5 +11,5 @@ window.RD_CONFIG = Object.freeze({
   siteUrl: 'https://rentdesk-th.pages.dev/',
   photos: false, // device photos: waiting for the choice of where to keep them
   staff: true, // sign-up and the employee list
-  shopAccount: false // password sign-in, Sheets read by the site: needs GOOGLE_SA_KEY and the staff_login function
+  shopAccount: true // password sign-in, Sheets read by the site: needs GOOGLE_SA_KEY and the staff_login function
 });
