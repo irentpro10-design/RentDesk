@@ -59,7 +59,7 @@
     const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
     const hashed = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce)));
     google.accounts.id.initialize({ client_id: CFG.googleClientId, nonce: hashed, auto_select: true, callback: r => signedIn(r.credential, nonce) });
-    google.accounts.id.renderButton($('gbtn'), { theme: 'filled_blue', size: 'large', shape: 'pill', text: 'signin_with', locale: 'th' });
+    drawGoogle();
     google.accounts.id.prompt(); // not offered on iPhone browsers: the button stays the way in there
   }
 
@@ -95,19 +95,85 @@
     return rows;
   }
 
+  /* ---------- the sign-in screen ---------- */
+  let loginMode = 'login';
+  const LOGIN = { login: ['เข้าสู่ระบบพนักงาน', 'ใช้บัญชี RentDesk ของคุณ', 'signin_with'],
+    register: ['พนักงานใหม่', 'สมัครด้วย Google แล้วรอแอดมินให้สิทธิ์', 'signup_with'] };
+  const APPS = [['renting', 'CheckDesk'], ['invoicemaker', 'BillDesk'], ['paydesk', 'PayDesk'], ['pricelist', 'PriceDesk']];
+  const staffCode = n => 'RD' + String(n).padStart(4, '0');
+  const rights = (admin, apps) => (admin ? ['แอดมิน'] : APPS.filter(([id]) => apps.includes(id)).map(a => a[1]));
+
+  function drawGoogle() {
+    if (!window.google || !google.accounts) return;
+    const box = $('gbtn');
+    box.replaceChildren();
+    google.accounts.id.renderButton(box, { theme: 'outline', size: 'large', shape: 'rectangular', logo_alignment: 'center',
+      text: LOGIN[loginMode][2], width: Math.min(400, Math.max(220, box.clientWidth)), locale: 'th' });
+  }
+
+  function setMode(mode) {
+    loginMode = mode;
+    [$('login-title').textContent, $('login-sub').textContent] = LOGIN[mode];
+    document.querySelectorAll('#login-tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+    $('pw-login').hidden = !(CFG.shopAccount && mode === 'login');
+    $('signin-state').hidden = true;
+    $('signin-entry').hidden = false;
+    $('signin-msg').textContent = '';
+    drawGoogle();
+  }
+
+  // Setting a password needs a session; a forgotten one is replaced after signing in with Google.
+  function passwordForm() {
+    const field = label => el('input', { type: 'password', autocomplete: 'new-password', maxlength: '72', placeholder: label, 'aria-label': label });
+    const a = field('รหัสผ่านใหม่ (10 ตัวขึ้นไป)'), b = field('พิมพ์รหัสผ่านอีกครั้ง'), out = el('p', { class: 'msg', role: 'alert' });
+    const save = el('button', { type: 'submit', class: 'btn solid' }, 'ตั้งรหัสผ่าน');
+    return el('form', { class: 'pw-set', on: { submit: async ev => {
+      ev.preventDefault();
+      out.className = 'msg';
+      if (a.value.length < 10 || new TextEncoder().encode(a.value).length > 72) { out.textContent = 'รหัสผ่านต้องยาว 10 ตัวขึ้นไป'; return; }
+      if (a.value !== b.value) { out.textContent = 'รหัสผ่านสองช่องไม่ตรงกัน'; return; }
+      save.disabled = true;
+      try {
+        await api('/auth/v1/user', { method: 'PUT', body: JSON.stringify({ password: a.value }) });
+        a.value = b.value = '';
+        out.className = 'meta ok';
+        out.textContent = 'ตั้งรหัสผ่านแล้ว';
+      } catch (e) { out.textContent = e.status === 422 ? 'ใช้รหัสผ่านนี้ไม่ได้ ลองรหัสอื่น' : 'ตั้งไม่สำเร็จ ออกจากระบบ เข้าด้วย Google แล้วลองใหม่'; }
+      save.disabled = false;
+    } } }, a, b, save, out);
+  }
+
+  function showWaiting(who) {
+    const no = who.member.staff_no;
+    $('signin-entry').hidden = true;
+    $('signin-state').hidden = false;
+    $('signin-state').replaceChildren(...[
+      no ? el('p', { class: 'login-sub' }, 'รหัสพนักงานของคุณ') : null,
+      no ? el('div', { class: 'code-badge' }, staffCode(no)) : null,
+      el('p', null, who.email),
+      el('p', { class: 'login-sub' }, 'ยังไม่มีสิทธิ์ใช้งาน รอแอดมินให้สิทธิ์'),
+      CFG.shopAccount && no ? passwordForm() : null,
+      el('button', { type: 'button', class: 'link', on: { click: logout } }, 'ออกจากระบบ')].filter(Boolean));
+  }
+
   async function signedIn(idToken, nonce) {
     const msg = $('signin-msg');
     msg.textContent = '';
     try {
       if (idToken) await auth('id_token', { provider: 'google', id_token: idToken, nonce });
-      const who = await api('/rest/v1/rpc/whoami', { method: 'POST', body: '{}' });
-      if (!who.member || !who.member.active) {
+      let who = await api('/rest/v1/rpc/whoami', { method: 'POST', body: '{}' });
+      if (!who.member && CFG.staff && loginMode === 'register') { // the only thing a new person can write: their own request
+        await api('/rest/v1/rpc/register_staff', { method: 'POST', body: '{}' });
+        who = await api('/rest/v1/rpc/whoami', { method: 'POST', body: '{}' });
+      }
+      if (!who.member) {
         session = null;
-        msg.textContent = 'บัญชีนี้ยังไม่ได้รับสิทธิ์ ให้ผู้ดูแลเพิ่มในหลังบ้านของ RentDesk';
+        msg.textContent = CFG.staff ? 'บัญชีนี้ยังไม่ได้สมัคร เลือก “สมัครใช้งาน” ด้านบน' : 'บัญชีนี้ยังไม่ได้รับสิทธิ์ ให้ผู้ดูแลเพิ่มในหลังบ้านของ RentDesk';
         return;
       }
-      me = { email: who.email, name: who.member.name || who.email, admin: who.member.role === 'admin',
-        apps: who.apps || [], sheets: who.sheets || [] };
+      const admin = who.member.role === 'admin', apps = who.apps || [];
+      if (!who.member.active || !(admin || apps.some(a => a !== 'pricelist'))) { showWaiting(who); return; }
+      me = { email: who.email, name: who.member.name || who.email, admin, apps, sheets: who.sheets || [], no: who.member.staff_no };
     } catch (e) {
       session = null;
       msg.textContent = e.status === 400 ? 'ระบบหลังบ้านยังไม่รับการล็อกอินจากเว็บนี้ (ยังตั้งค่า Google ไม่ครบ)' : e.message;
@@ -116,13 +182,69 @@
     $('who').textContent = me.name;
     for (const k of Object.keys(localStorage)) if (k.startsWith('rd.stock.') && k !== cacheKey()) localStorage.removeItem(k);
     $('signin').hidden = true;
+    document.body.classList.remove('signed-out');
+    $('account').hidden = !(CFG.staff || CFG.shopAccount);
     $('nav').hidden = false;
     $('logout').hidden = false;
     $('reload').hidden = false;
     const allowed = { stock: can(...STOCK_APPS), finds: can(...STOCK_APPS), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk'), manage: can('renting') };
     document.querySelectorAll('#nav button').forEach(b => { b.hidden = !allowed[b.dataset.tab]; });
-    const first = Object.keys(allowed).find(k => allowed[k]);
-    if (first) open(first); else { $('signin').hidden = false; msg.textContent = 'บัญชีนี้ยังไม่ได้รับสิทธิ์ใช้โปรแกรมใด'; }
+    open(Object.keys(allowed).find(k => allowed[k]));
+  }
+
+  /* ---------- my account, and the employee list for administrators ---------- */
+  function accountPanel() {
+    panel('บัญชีของฉัน',
+      me.no ? el('div', { class: 'code-badge' }, staffCode(me.no)) : null,
+      el('p', { class: 'meta' }, me.email),
+      el('p', { class: 'meta' }, 'สิทธิ์: ' + (rights(me.admin, me.apps).join(' · ') || 'ยังไม่มี')),
+      CFG.shopAccount ? passwordForm() : null,
+      CFG.staff && me.admin ? el('button', { type: 'button', class: 'btn solid', on: { click: () => { $('panel').close(); open('staff'); } } }, 'ข้อมูลพนักงาน') : null);
+  }
+
+  let staff = null;
+  // Who sees what is decided by the database: these rows come back only to an administrator.
+  async function loadStaff() {
+    const title = () => el('h1', null, 'พนักงาน');
+    $('staff-view').replaceChildren(title(), note('กำลังโหลด…'));
+    try {
+      const [members, access] = await Promise.all([pages('/rest/v1/members?select=staff_no,email,name,role,active&order=staff_no'),
+        pages('/rest/v1/app_access?select=email,app_id&order=email,app_id')]);
+      staff = members.map(m => ({ ...m, apps: access.filter(a => a.email === m.email).map(a => a.app_id) }));
+      $('staff-view').replaceChildren(title(), ...staff.map(p => {
+        const has = p.active ? rights(p.role === 'admin', p.apps) : [];
+        return el('button', { type: 'button', class: 'card list', on: { click: () => editStaff(p) } },
+          el('div', { class: 'row' }, el('span', { class: 'name' }, staffCode(p.staff_no)),
+            el('span', { class: has.length ? 'chip' : 'chip wait' }, has.join(' · ') || 'ยังไม่มีสิทธิ์')),
+          el('div', { class: 'meta' }, p.email));
+      }));
+    } catch (e) { $('staff-view').replaceChildren(title(), note(e.message, 'card warn')); }
+  }
+
+  function editStaff(p) {
+    const self = p.email === me.email, out = el('p', { class: 'msg', role: 'alert' });
+    const boxes = [['admin', 'แอดมิน (ทุกอย่าง)'], ...APPS].map(([id, label]) => {
+      const box = el('input', { type: 'checkbox', value: id });
+      box.checked = p.active && (id === 'admin' ? p.role === 'admin' : p.apps.includes(id));
+      box.disabled = self && id === 'admin';
+      return { box, row: el('label', { class: 'check' }, box, label) };
+    });
+    const call = async (name, args) => {
+      try { await api('/rest/v1/rpc/' + name, { method: 'POST', body: JSON.stringify(args) }); $('panel').close(); loadStaff(); }
+      catch (e) { out.textContent = 'ทำไม่สำเร็จ ' + e.message; }
+    };
+    let sure = false;
+    const remove = el('button', { type: 'button', class: 'link danger', on: { click: () => {
+      if (!sure) { sure = true; remove.textContent = 'แตะอีกครั้งเพื่อลบ ' + staffCode(p.staff_no); return; }
+      call('remove_member', { p_email: p.email });
+    } } }, 'ลบพนักงานคนนี้');
+    panel(staffCode(p.staff_no), el('p', { class: 'meta' }, p.email), ...boxes.map(b => b.row),
+      el('button', { type: 'button', class: 'btn solid', on: { click: () => {
+        const picked = boxes.filter(b => b.box.checked).map(b => b.box.value);
+        const admin = picked.includes('admin'), apps = picked.filter(x => x !== 'admin');
+        call('save_member', { p_email: p.email, p_name: p.name, p_role: admin ? 'admin' : 'staff', p_active: admin || apps.length > 0, p_apps: apps });
+      } } }, 'บันทึกสิทธิ์'),
+      self ? null : remove, out);
   }
 
   async function logout() {
@@ -140,10 +262,11 @@
   let current = '';
   function open(tab) {
     current = tab;
-    for (const id of ['stock', 'finds', 'bills', 'pay', 'manage']) $(id).hidden = id !== tab;
+    for (const id of ['stock', 'finds', 'bills', 'pay', 'manage', 'staff']) $(id).hidden = id !== tab;
     document.querySelectorAll('#nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
     if (tab === 'stock' && !stockLoaded) stockStart();
     if (tab === 'manage') manageStart();
+    if (tab === 'staff') loadStaff();
     if (tab === 'finds') loadFinds();
     else $('pick-bar').hidden = !(tab === 'stock' && picking);
     if (tab === 'bills' && !bills) loadBills();
@@ -876,6 +999,32 @@
     if (current === 'bills') loadBills();
     if (current === 'finds') loadFinds();
     if (current === 'pay') loadPay();
+    if (current === 'staff') loadStaff();
+  });
+  $('account').addEventListener('click', accountPanel);
+  $('login-tabs').hidden = !CFG.staff;
+  document.querySelectorAll('#login-tabs button').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  $('pw-login').hidden = !CFG.shopAccount;
+  $('pw-show').addEventListener('click', () => {
+    const show = $('pw').type === 'password';
+    $('pw').type = show ? 'text' : 'password';
+    $('pw-show').setAttribute('aria-pressed', String(show));
+  });
+  $('pw-login').addEventListener('submit', async ev => {
+    ev.preventDefault();
+    const msg = $('signin-msg'), id = $('pw-id').value.trim();
+    if (!/^(rd)?\d{1,6}$/i.test(id) || !$('pw').value) { msg.textContent = 'ใส่รหัสพนักงาน เช่น RD0001 และรหัสผ่าน'; return; }
+    msg.textContent = '';
+    $('pw-go').disabled = true;
+    try {
+      const out = await server('POST', { staff_id: id, password: $('pw').value });
+      session = { access: out.access_token, expires: Date.now() + (out.expires_in || 3600) * 1000 };
+      $('pw').value = '';
+      await signedIn();
+    } catch (e) {
+      msg.textContent = e.status === 401 ? 'รหัสพนักงานหรือรหัสผ่านไม่ถูกต้อง (ผิด 5 ครั้งต้องรอ 15 นาที)' : e.status === 429 ? 'ลองหลายครั้งเกินไป รอสักครู่' : e.message;
+    }
+    $('pw-go').disabled = false;
   });
   document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => {
     if (b.dataset.tab === 'manage' && current !== 'manage') manage('', true); else open(b.dataset.tab);
@@ -884,8 +1033,7 @@
   async function start() {
     if (CFG.sessionPath) {
       $('signin-msg').textContent = 'กำลังเข้าสู่ระบบ…';
-      try { await auth('refresh_token', {}); await signedIn(); if (me) return; } catch (e) { session = null; }
-      $('signin-msg').textContent = '';
+      try { await auth('refresh_token', {}); await signedIn(); if (me) return; } catch (e) { session = null; $('signin-msg').textContent = ''; }
     }
     setupGoogle();
   }

@@ -7,7 +7,7 @@
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src 'self' https://accounts.google.com/gsi/; worker-src 'self'; connect-src 'self' https://vlotgrvmwstfwgpgtkvp.supabase.co https://sheets.googleapis.com https://accounts.google.com/gsi/; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#0b1b3a">
-<title>RentDesk มือถือ</title>
+<title>RentDesk</title>
 <link rel="icon" href="icon.png">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="stylesheet" href="style.css">
@@ -16,20 +16,55 @@
 <script src="scan.js" defer></script>
 <script src="app.js" defer></script>
 </head>
-<body>
+<body class="signed-out">
 <header>
   <img src="icon.png" alt="" width="38" height="38">
-  <div class="title">RentDesk<small id="who">ข้อมูลร้านบนมือถือ</small></div>
+  <div class="title">RentDesk<small id="who"></small></div>
   <button id="reload" type="button" aria-label="โหลดใหม่" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
+  <button id="account" type="button" aria-label="บัญชีของฉัน" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM5 20c1-4 4-5 7-5s6 1 7 5"/></svg></button>
   <button id="logout" type="button" aria-label="ออกจากระบบ" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h-7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7M11 12h10M18 8l4 4-4 4"/></svg></button>
 </header>
 
 <main>
-  <section id="signin" class="card center">
-    <h1>เข้าสู่ระบบ</h1>
-    <p>ใช้บัญชี Google เดียวกับที่ใช้ใน RentDesk บนคอม</p>
-    <div id="gbtn"></div>
-    <p id="signin-msg" class="msg" role="alert"></p>
+  <section id="signin">
+    <div class="login-brand">
+      <img src="icon.png" alt="" width="72" height="72">
+      <div><b>RentDesk</b><span>Staff Portal</span></div>
+    </div>
+    <div class="login-card">
+      <div class="login-tabs" id="login-tabs" role="group" aria-label="เข้าสู่ระบบหรือสมัครใช้งาน" hidden>
+        <button type="button" data-mode="login" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM5 20c1-4 4-5 7-5s6 1 7 5"/></svg>เข้าสู่ระบบ</button>
+        <button type="button" data-mode="register" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 12a4 4 0 1 0 0-8a4 4 0 0 0 0 8zM3 20c1-4 4-5 7-5s6 1 7 5M19 8v6M16 11h6"/></svg>สมัครใช้งาน</button>
+      </div>
+      <div class="login-body">
+        <svg class="shield" viewBox="0 0 200 110" aria-hidden="true">
+          <path fill="#e8f0ff" d="M48 98a24 24 0 0 1-2-48a32 32 0 0 1 58-14a28 28 0 0 1 44 20a21 21 0 0 1 2 42z"/>
+          <path fill="#0b5bd8" d="M100 10l36 12v30c0 26-16 40-36 49c-20-9-36-23-36-49V22z"/>
+          <path fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" d="M90 53v-9a10 10 0 0 1 20 0v9"/>
+          <rect fill="#fff" stroke="none" x="82" y="52" width="36" height="29" rx="5"/>
+          <path fill="none" stroke="#0b5bd8" stroke-width="6" stroke-linecap="round" d="M100 63v7"/>
+          <path fill="none" stroke="#0b5bd8" stroke-width="4" stroke-linecap="round" d="M52 38l-10-8M48 54H35M52 70l-10 8"/>
+        </svg>
+        <div id="signin-entry">
+          <h1 id="login-title">เข้าสู่ระบบพนักงาน</h1>
+          <p id="login-sub" class="login-sub">ใช้บัญชี RentDesk ของคุณ</p>
+          <form id="pw-login" hidden>
+            <label class="field"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM8 10h4M8 14h8"/></svg>
+              <input id="pw-id" type="text" name="username" autocomplete="username" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="รหัสพนักงาน เช่น RD0001" aria-label="รหัสพนักงาน"></label>
+            <label class="field"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3"/></svg>
+              <input id="pw" type="password" name="password" autocomplete="current-password" maxlength="72" placeholder="รหัสผ่าน" aria-label="รหัสผ่าน">
+              <button id="pw-show" type="button" aria-label="แสดงรหัสผ่าน" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-6 10-6s10 6 10 6s-4 6-10 6S2 12 2 12zM12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z"/></svg></button></label>
+            <p class="forgot">ลืมรหัสผ่าน? เข้าด้วย Google แล้วตั้งใหม่</p>
+            <button id="pw-go" class="btn solid" type="submit">เข้าสู่ระบบ</button>
+            <div class="or">หรือ</div>
+          </form>
+          <div id="gbtn"></div>
+        </div>
+        <div id="signin-state" hidden></div>
+        <p id="signin-msg" class="msg" role="alert"></p>
+      </div>
+      <p class="login-help">ติดปัญหา ติดต่อผู้ดูแลระบบ</p>
+    </div>
   </section>
 
   <section id="stock" hidden>
@@ -77,6 +112,10 @@
     </div>
     <input id="pq" type="search" placeholder="ค้นหาร้าน / เลขบิล / SN" autocomplete="off" spellcheck="false">
     <div id="pay-list"></div>
+  </section>
+
+  <section id="staff" hidden>
+    <div id="staff-view"></div>
   </section>
 
   <section id="manage" hidden>
