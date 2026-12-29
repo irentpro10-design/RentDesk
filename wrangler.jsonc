@@ -1,0 +1,9 @@
+// For Cloudflare's Workers flow: serves app/ and runs the sign-in routes. A Pages project ignores this file
+// (it has no pages_build_output_dir) and uses functions/ instead.
+{
+  "name": "rentdesk",
+  "compatibility_date": "2026-09-01",
+  "main": "worker/index.js",
+  "assets": { "directory": "./app", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "observability": { "enabled": true }
+}
