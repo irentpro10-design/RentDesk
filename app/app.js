@@ -1,5 +1,6 @@
-/* RentDesk on the phone. The only things it writes are the Found cell of one stock row (found / not found,
-   the same mark CheckDesk uses) and a history line for it. Everything else is view only.
+/* RentDesk on the phone. It writes the stock Sheets in two ways: the Found cell of one row from the search list, and
+   whatever CheckDesk (checkdesk/, the same code as on the computer) saves when a device is added or changed.
+   It also stores device photos in the back office. Bills and payments are view only.
    Sign-in tokens stay in memory, never in browser storage. All data is put on the page with textContent. */
 (() => {
   'use strict';
@@ -70,7 +71,7 @@
     if (!session) throw new Problem('ยังไม่ได้เข้าสู่ระบบ', 401);
     if (Date.now() > session.expires - 60000) await auth('refresh_token', { refresh_token: session.refresh });
     return getJson(CFG.supabaseUrl + path, { ...options,
-      headers: { apikey: CFG.supabaseKey, Authorization: 'Bearer ' + session.access, 'Content-Type': 'application/json' } });
+      headers: { apikey: CFG.supabaseKey, Authorization: 'Bearer ' + session.access, 'Content-Type': 'application/json', ...options.headers } });
   }
 
   async function pages(path) {
@@ -106,7 +107,7 @@
     $('nav').hidden = false;
     $('logout').hidden = false;
     $('reload').hidden = false;
-    const allowed = { stock: can(...STOCK_APPS), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk') };
+    const allowed = { stock: can(...STOCK_APPS), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk'), manage: can('renting') };
     document.querySelectorAll('#nav button').forEach(b => { b.hidden = !allowed[b.dataset.tab]; });
     const first = Object.keys(allowed).find(k => allowed[k]);
     if (first) open(first); else { $('signin').hidden = false; msg.textContent = 'บัญชีนี้ยังไม่ได้รับสิทธิ์ใช้โปรแกรมใด'; }
@@ -126,9 +127,10 @@
   let current = '';
   function open(tab) {
     current = tab;
-    for (const id of ['stock', 'bills', 'pay']) $(id).hidden = id !== tab;
+    for (const id of ['stock', 'bills', 'pay', 'manage']) $(id).hidden = id !== tab;
     document.querySelectorAll('#nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
     if (tab === 'stock' && !stockLoaded) stockStart();
+    if (tab === 'manage') manageStart();
     if (tab === 'bills' && !bills) loadBills();
     if (tab === 'pay' && !pay) loadPay();
   }
@@ -166,11 +168,16 @@
     }
     if (sheetsToken && Date.now() < sheetsToken.expires) { loadStock(); return; }
     box.append(el('button', { class: 'btn', type: 'button', on: { click: askSheets } }, 'โหลดสต็อกจาก Google Sheets'),
-      note(can('renting') ? 'ครั้งแรก Google จะถามสิทธิ์อ่านและแก้ไขชีต (เว็บนี้แก้เฉพาะช่อง Found)' : 'ครั้งแรก Google จะถามสิทธิ์อ่านชีต (อ่านอย่างเดียว)'));
+      note(can('renting') ? 'ครั้งแรก Google จะถามสิทธิ์อ่านและแก้ไขชีต' : 'ครั้งแรก Google จะถามสิทธิ์อ่านชีต (อ่านอย่างเดียว)'));
   }
 
-  function askSheets() {
-    const fail = text => { stockStart(); $('stock-state').append(note(text, 'card warn')); };
+  let afterSheets = null; // what to do once Google has answered
+  function askSheets(then) {
+    afterSheets = typeof then === 'function' ? then : loadStock;
+    const fail = text => {
+      if (current === 'manage') { manageStart(); $('manage-state').append(note(text, 'card warn')); }
+      else { stockStart(); $('stock-state').append(note(text, 'card warn')); }
+    };
     if (!tokenClient) {
       // Edit permission only for people who may tick devices in CheckDesk; everyone else stays read only.
       const scope = 'https://www.googleapis.com/auth/spreadsheets' + (can('renting') ? '' : '.readonly');
@@ -181,7 +188,7 @@
         callback: r => {
           if (!r.access_token || !google.accounts.oauth2.hasGrantedAllScopes(r, scope)) { fail('ยังไม่ได้อนุญาตให้ใช้ชีต'); return; }
           sheetsToken = { access: r.access_token, expires: Date.now() + (Number(r.expires_in) || 3600) * 1000 - 60000 };
-          loadStock();
+          afterSheets();
         },
         error_callback: () => fail('หน้าต่าง Google ถูกปิดหรือถูกบล็อก กดอีกครั้ง')
       });
@@ -210,7 +217,7 @@
       const mark = foundCol >= 0 ? String(row[foundCol] || '').trim() : '';
       if (foundCol >= 0) delete f[heads[foundCol]];
       out.push({ sn, f, book, tab, mark, check: checkable && { id: sheetId, snCol, foundCol, headRow: h + 1, row: h + n + 2 },
-        text: [sn, sn.replace(/\s/g, ''), tab, ...Object.values(f)].join(' ').toLowerCase() });
+        text: [sn, sn.replace(/\s/g, ''), RD_SCAN.norm(sn), tab, ...Object.values(f)].join(' ').toLowerCase() });
     }
     return out;
   }
@@ -285,11 +292,12 @@
   }
 
   // History for the admin, as the computer does for Sheet writes. No serial numbers in it.
-  function record(d, found) {
+  function history(detail, count) {
     api('/rest/v1/activity', { method: 'POST', body: JSON.stringify({ email: me.email, app_id: 'renting', action: 'sheet:write',
-      detail: `${d.book} · ${d.tab} (มือถือ: ${found ? 'เจอ' : 'ไม่เจอ'})`.slice(0, 500), devices: 1 }) })
+      detail: detail.slice(0, 500), devices: count }) })
       .catch(() => { /* the Sheet is already saved; a missing history line must not undo that */ });
   }
+  const record = (d, found) => history(`${d.book} · ${d.tab} (มือถือ: ${found ? 'เจอ' : 'ไม่เจอ'})`, 1);
 
   function foundButtons(d) {
     const button = (found, label) => el('button', { type: 'button', class: found ? 'yes' : 'no', 'aria-pressed': String(found === Boolean(d.mark)),
@@ -319,11 +327,195 @@
         ...rest.map(([k, v]) => el('div', { class: 'meta' }, k + ': ' + v)),
         d.mark && el('div', { class: 'meta ok' }, 'เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
         d.check && can('renting') && foundButtons(d),
+        (can('renting') || CFG.photos) && el('div', { class: 'actions' },
+          can('renting') && el('button', { type: 'button', on: { click: () => manage(d.sn) } }, 'แก้ไข'),
+          CFG.photos && el('button', { type: 'button', on: { click: () => photos(d) } }, '📷 รูป')),
         d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
         d.problem && el('div', { class: 'msg' }, d.problem));
     });
     const count = devices.length ? note(`พบ ${list.length.toLocaleString()} เครื่อง` + (list.length > LIMIT ? ` (แสดง ${LIMIT} แรก พิมพ์ค้นหาให้แคบลง)` : '')) : null;
-    $('stock-list').replaceChildren(...[count, ...cards].filter(Boolean));
+    // A serial number that is nowhere in the stock can be added from here.
+    const typed = RD_SCAN.norm($('q').value);
+    const add = can('renting') && devices.length && !list.length && ws.length === 1 && RD_SCAN.candidates($('q').value).length
+      && !devices.some(d => RD_SCAN.norm(d.sn) === typed)
+      && el('button', { class: 'btn', type: 'button', on: { click: () => manage(typed, true) } }, `เพิ่มเครื่องใหม่ SN ${typed}`);
+    $('stock-list').replaceChildren(...[count, add, ...cards].filter(Boolean));
+  }
+
+  /* ---------- scan a serial number from a photo ---------- */
+  function panel(title, ...kids) {
+    const box = $('panel');
+    box.replaceChildren(el('div', { class: 'row' }, el('b', null, title),
+      el('button', { type: 'button', class: 'x', on: { click: () => box.close() } }, 'ปิด')), ...kids.filter(Boolean));
+    if (!box.open) box.showModal();
+  }
+
+  // Two buttons: the camera, or a photo already on the phone.
+  function pickPhoto(onFile) {
+    const choose = (label, camera) => el('label', { class: 'btn' }, label, el('input', { type: 'file', accept: 'image/*', class: 'file',
+      capture: camera ? 'environment' : null, on: { change: e => { const file = e.target.files[0]; e.target.value = ''; if (file) onFile(file); } } }));
+    return el('div', { class: 'picks' }, choose('ถ่ายรูป', true), choose('เลือกรูปในเครื่อง', false));
+  }
+
+  function scan() {
+    const status = el('div', { class: 'note' }, 'ถ่ายใกล้ ๆ ให้บรรทัด Serial ชัด (หลังเครื่อง หรือ ตั้งค่า > ทั่วไป > เกี่ยวกับ)');
+    const results = el('div');
+    const useSerial = sn => { $('panel').close(); $('q').value = sn; drawStock(); };
+    const choice = sn => {
+      const known = devices.find(d => RD_SCAN.norm(d.sn) === sn);
+      const what = !devices.length ? 'ยังไม่ได้โหลดสต็อก' : known ? 'อยู่ในสต็อก: ' + (known.f['Article Description'] || known.tab) : 'ไม่พบในสต็อก';
+      return el('button', { type: 'button', class: 'pick', on: { click: () => useSerial(sn) } }, el('span', { class: 'sn' }, sn), el('span', { class: 'meta' }, what));
+    };
+    const typed = value => {
+      const box = el('input', { type: 'search', value, placeholder: 'แก้หรือพิมพ์ Serial เอง', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
+      return el('div', null, box, el('button', { type: 'button', class: 'btn', on: { click: () => { const sn = RD_SCAN.norm(box.value); if (sn) useSerial(sn); } } }, 'ค้นหาเลขนี้'));
+    };
+    let busy = false;
+    panel('สแกน Serial', pickPhoto(async file => {
+      if (busy) return;
+      busy = true;
+      results.replaceChildren();
+      status.textContent = 'กำลังอ่านรูป… ครั้งแรกต้องโหลดตัวอ่านประมาณ 7 MB';
+      try {
+        const list = await RD_SCAN.read(file, p => { status.textContent = `กำลังอ่านตัวอักษร ${Math.round(p * 100)}%`; });
+        status.textContent = list.length ? 'เทียบกับเครื่องจริง แล้วแตะเลขที่ถูก' : 'อ่านเลข Serial ไม่ได้ ลองถ่ายใกล้ขึ้น หรือพิมพ์เอง';
+        results.replaceChildren(...list.map(choice), typed(list[0] || ''));
+      } catch (e) {
+        status.textContent = e.message || 'อ่านรูปไม่ได้';
+        results.replaceChildren(typed(''));
+      }
+      busy = false;
+    }), status, results);
+  }
+
+  /* ---------- device photos, kept in the back office; the server decides who may see and add them ---------- */
+  const photoProblem = e => ({ 401: 'บัญชีนี้ไม่มีสิทธิ์', 403: 'บัญชีนี้ไม่มีสิทธิ์', 409: 'เครื่องนี้มีรูปครบ 8 รูปแล้ว',
+    429: 'อัปรูปถี่เกินไป รอ 1 นาที', 507: 'พื้นที่เก็บรูปเต็ม ลบรูปเก่าก่อน' }[e.status] || e.message || 'ทำรายการไม่สำเร็จ');
+
+  function photos(d) {
+    const sn = RD_SCAN.norm(d.sn);
+    const status = el('div', { class: 'note' }, 'กำลังโหลดรูป…');
+    const grid = el('div', { class: 'photos' });
+    const load = async () => {
+      try {
+        const rows = await api(`/rest/v1/device_photos?select=id,image,created_by,created_at&sn=eq.${encodeURIComponent(sn)}&order=created_at`);
+        grid.replaceChildren(...rows.filter(r => /^[A-Za-z0-9+/]+={0,2}$/.test(r.image)).map(figure));
+        status.textContent = rows.length ? `${rows.length} รูป` : 'ยังไม่มีรูปของเครื่องนี้';
+      } catch (e) { status.textContent = photoProblem(e); }
+    };
+    const figure = r => el('figure', null,
+      el('img', { src: 'data:image/jpeg;base64,' + r.image, alt: 'รูปเครื่อง ' + d.sn }),
+      el('figcaption', { class: 'meta' }, thDate(r.created_at)),
+      (me.admin || (can('renting') && r.created_by === me.email.toLowerCase())) && el('button', { type: 'button', on: { click: async () => {
+        if (!window.confirm('ลบรูปนี้?')) return;
+        try { await api(`/rest/v1/device_photos?id=eq.${encodeURIComponent(r.id)}`, { method: 'DELETE' }); await load(); }
+        catch (e) { status.textContent = photoProblem(e); }
+      } } }, 'ลบ'));
+    panel('รูปเครื่อง ' + d.sn, can('renting') && pickPhoto(async file => {
+      status.textContent = 'กำลังอัปรูป…';
+      try {
+        await api('/rest/v1/device_photos', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ sn, image: await RD_SCAN.shrink(file) }) });
+        await load();
+      } catch (e) { status.textContent = photoProblem(e); }
+    }), status, grid);
+    load();
+  }
+
+  /* ---------- add and edit: CheckDesk itself runs in a frame and asks this page for the Sheets ---------- */
+  // CheckDesk's own Sheets under the names it uses on the computer; the search page's list when none was shared with it.
+  function managedSheets() {
+    const own = me.sheets.filter(s => s.app_id === 'renting' && SHEET_ID.test(s.spreadsheet_id))
+      .map(s => ({ slot: s.slot, name: s.name || s.slot, id: s.spreadsheet_id, tab: s.tab || '' }));
+    return own.length ? own : books().map((b, i) => ({ slot: 'sheet' + (i + 1), name: b.name || 'ชีต ' + (i + 1), id: b.id, tab: '' }));
+  }
+
+  const sheetsLive = () => Boolean(sheetsToken) && Date.now() < sheetsToken.expires;
+  const refuse = (code, message) => { throw { code, message }; };
+
+  // The requests CheckDesk makes to RentDesk on the computer, answered here. Text in, text out.
+  async function bridgeCall(path, bodyText) {
+    if (!me || !can('renting')) refuse('forbidden', 'บัญชีนี้ไม่มีสิทธิ์ CheckDesk');
+    const reply = v => JSON.stringify(v);
+    if (path === '/api/backoffice') return reply({ on: false });
+    if (path === '/api/events') return reply({});
+    const sheets = managedSheets();
+    if (path === '/api/sheets/app/renting') {
+      return reply({ slots: sheets.map(s => ({ slot: s.slot, name: s.name, key: 'renting/' + s.slot, extra: false,
+        connection: { sheet: s.id, tab: s.tab, state: 'ok', problem: '' } })) });
+    }
+    const op = /^\/api\/sheets\/use\/renting\/(get|values|update)$/.exec(path);
+    const body = JSON.parse(bodyText) || {};
+    const sheet = op && sheets.find(s => s.id === body.sheet);
+    if (!sheet) refuse('forbidden', 'ทำจากมือถือไม่ได้ ใช้บนคอม');
+    if (!sheetsLive()) { if (current === 'manage') manageStart(); refuse('needs_reauth', 'การเชื่อม Google หมดอายุ'); }
+    const base = encodeURIComponent(sheet.id);
+    try {
+      if (op[1] === 'get') {
+        const query = new URLSearchParams();
+        for (const range of body.ranges || []) query.append('ranges', range);
+        if (body.fields) query.set('fields', body.fields);
+        return reply(await sheetsCall(base + '?' + query));
+      }
+      if (op[1] === 'values') return reply(await sheetsCall(`${base}/values/${encodeURIComponent(body.range)}`));
+      const out = await sheetsCall(base + ':batchUpdate', { method: 'POST', body: JSON.stringify({ requests: body.requests }) });
+      stockLoaded = false; // the search page reads the Sheet again next time
+      history(`${sheet.name} (มือถือ: แก้ชีต ${body.requests.length} คำสั่ง)`, 0);
+      return reply(out);
+    } catch (e) {
+      if (e.status === 401) { sheetsToken = null; if (current === 'manage') manageStart(); }
+      return refuse({ 401: 'needs_reauth', 403: 'forbidden', 404: 'not_found', 429: 'rate_limited' }[e.status] || 'upstream_error', e.message);
+    }
+  }
+
+  function fitManage() {
+    const box = $('manage');
+    box.style.top = document.querySelector('header').offsetHeight + 'px';
+    box.style.bottom = $('nav').offsetHeight + 'px';
+  }
+
+  function manageStart() {
+    const state = $('manage-state'), frame = $('cd');
+    state.replaceChildren();
+    fitManage();
+    if (!managedSheets().length) { state.append(note('ยังไม่มีชีต วางลิงก์ชีตที่หน้า "ค้นหาเครื่อง" ก่อน', 'card warn')); return; }
+    if (!sheetsLive()) {
+      state.append(el('button', { class: 'btn', type: 'button', on: { click: () => askSheets(() => {
+        const loaded = Boolean(frame.getAttribute('src'));
+        manageStart();
+        if (loaded) frame.contentWindow.dispatchEvent(new frame.contentWindow.Event('workhub-sheets'));
+      }) } }, 'เข้าสู่ระบบ Google'), note('ต้องเชื่อม Google Sheets ก่อนแก้ไขหรือเพิ่มเครื่อง'));
+      return;
+    }
+    if (!frame.getAttribute('src')) {
+      window.RD_BRIDGE = Object.freeze({ call: bridgeCall, settings: () => open('stock') });
+      frame.setAttribute('src', 'checkdesk/index.html');
+    }
+    frame.hidden = false;
+  }
+
+  // Shows one serial number in CheckDesk, or opens its new-device form with that number filled in.
+  async function manage(sn, isNew) {
+    open('manage');
+    const frame = $('cd'), until = Date.now() + 60000;
+    while (current === 'manage' && Date.now() < until) {
+      const doc = frame.getAttribute('src') && frame.contentDocument;
+      const sync = doc && doc.getElementById('sync-t');
+      if (sync && sync.textContent.includes('ข้อมูลล่าสุด')) {
+        const fill = (field, value) => { field.value = value; field.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); };
+        if (doc.getElementById('modal-root').firstChild) return; // a form is already open: leave it alone
+        if (!isNew) {
+          fill(doc.getElementById('q'), sn);
+          await new Promise(r => setTimeout(r, 300)); // CheckDesk waits a moment before it filters
+          doc.getElementById('list').scrollIntoView();
+          return;
+        }
+        doc.getElementById('add').click();
+        const field = doc.getElementById('f-sn');
+        if (field) fill(field, sn);
+        return;
+      }
+      await new Promise(r => setTimeout(r, 300));
+    }
   }
 
   /* ---------- shared by bills and payments ---------- */
@@ -411,7 +603,10 @@
   $('pq').addEventListener('input', drawPay);
   $('p-all').addEventListener('change', drawPay);
   $('logout').addEventListener('click', logout);
+  $('scan').addEventListener('click', scan);
+  addEventListener('resize', () => { if (current === 'manage') fitManage(); });
   $('reload').addEventListener('click', () => {
+    if (current === 'manage') { const doc = $('cd').contentDocument; if (sheetsLive() && doc && doc.getElementById('reload')) doc.getElementById('reload').click(); else manageStart(); }
     if (current === 'stock') { stockLoaded = false; if (sheetsToken && Date.now() < sheetsToken.expires) loadStock(); else askSheets(); }
     if (current === 'bills') loadBills();
     if (current === 'pay') loadPay();

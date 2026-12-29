@@ -1,0 +1,12 @@
+/* Phone layout on top of CheckDesk's own stylesheet. The phone page already has its own title bar. */
+header.top .brand, img.colg, #to-phone { display: none !important; }
+header.top { position: static; }
+header.top .top-in { flex-wrap: wrap; gap: 8px; padding-top: 8px; padding-bottom: 8px; }
+input, select, textarea { font-size: 16px !important; } /* iPhone zooms in on smaller text */
+/* the list matters more than the counters on a small screen */
+header.top #reload { display: none !important; }
+header.top .top-in { justify-content: space-between; }
+.tiles { grid-template-columns: repeat(4, 1fr) !important; gap: 6px; margin: 8px 0; }
+.tile { padding: 6px 8px; }
+.tile b { font-size: 20px; }
+.tile span { font-size: 11px; }

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="th" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'">
+<title>CheckDesk</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="mobile.css">
+</head>
+<body>
+<header class="top">
+  <div class="top-in">
+    <div class="brand">CheckDesk<small>เช็คสต็อกเครื่อง เชื่อมได้หลาย Google Sheet</small></div>
+    <div class="sync" id="sync"><span class="dot"></span><span id="sync-t">กำลังเชื่อม Google Sheets…</span></div>
+    <button class="btn ghost" id="login" type="button">เข้าสู่ระบบ Google</button>
+    <button class="btn ghost" id="reload" type="button">โหลดใหม่</button>
+    <button class="btn gold" id="add" type="button">+ เพิ่มเครื่อง</button>
+  </div>
+</header>
+
+<main class="wrap">
+<div class="bar">
+  <div class="seg" id="book-seg" role="group" aria-label="เลือกฝั่ง"></div>
+  <label class="sw" id="check-sw"><input type="checkbox" id="check-mode"><span>โหมดเช็คสต็อก (พิมพ์ SN แล้ว Enter = เจอแล้ว)</span></label>
+</div>
+<div class="tiles" id="tiles"></div>
+<div class="bar">
+  <div class="search"><input id="q" type="search" placeholder="ค้นหา SN / รุ่น / สี / โน้ต" autocomplete="off"></div>
+  <div class="seg" id="unlock-seg" role="group" aria-label="สถานะ MDM"></div>
+  <div class="seg" id="found-seg" role="group" aria-label="สถานะการหา"></div>
+</div>
+<div class="bar" style="margin-top:10px"><label class="selw"><span>ประเภท / แท็บ</span><select id="tab-sel"></select></label><label class="selw"><span>รุ่น</span><select id="model-sel"></select></label><button class="btn" id="pick" type="button">เลือกหลายเครื่อง</button><button class="btn" id="find-list" type="button">ทำรายการหาเครื่อง</button><button class="btn" id="moves" type="button">ประวัติการย้าย</button><button class="btn" id="rules" type="button">เกณฑ์เครื่องมีปัญหา</button><button class="btn teal" id="to-phone" type="button" hidden>ส่งสต็อกไปมือถือ</button></div>
+
+<div id="list"><div class="empty">กำลังโหลดข้อมูลจาก Google Sheets…</div></div>
+</main>
+
+<div class="pickbar" id="pickbar" style="display:none"></div>
+<div class="logbox" id="logbox" aria-live="polite" style="display:none"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<div id="modal-root"></div>
+<script src="host.js"></script>
+<script src="workhub-ui.js"></script>
+<script src="export.js"></script>
+<script src="faults.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
