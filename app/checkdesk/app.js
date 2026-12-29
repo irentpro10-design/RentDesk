@@ -1306,10 +1306,10 @@ function openExport(devs) {
   const group = el('select', null, el('option', { value: 'keep', text: 'ที่เก็บ' }), el('option', { value: 'model', text: 'รุ่น' }));
   const price = el('input', { type: 'checkbox' }); price.checked = true;
   body.append(fld('ชื่อรายการ', name, true), fld('จัดกลุ่มตาม', group), el('label', { class: 'inl' }, price, 'ใส่ราคา'),
-    el('div', { class: 'plan full', text: 'ได้ไฟล์หน้าเว็บ 1 ไฟล์ ส่งทาง LINE แล้วเปิดบนมือถือ มีเฉพาะรุ่น SN แบต กล่อง ที่เก็บ' + ' และราคาถ้าเลือก ไม่มีหมายเหตุ สถานะ หรือข้อมูลลูกค้า และไม่แก้ข้อมูลในชีต' }));
+    el('div', { class: 'plan full', text: (HUB ? 'กด “ส่งขึ้นมือถือ” รายการจะอยู่ในแท็บ “รายการหาเครื่อง” บนเว็บมือถือ หรือบันทึกเป็นไฟล์ส่งทาง LINE ก็ได้' : 'ได้ไฟล์หน้าเว็บ 1 ไฟล์ ส่งทาง LINE แล้วเปิดบนมือถือ') + ' · มีเฉพาะรุ่น SN แบต กล่อง ที่เก็บ และราคาถ้าเลือก ไม่มีหมายเหตุ สถานะ หรือข้อมูลลูกค้า และไม่แก้ข้อมูลในชีต' }));
   const items = () => devs.map(d => FindPage.item(d, BOOKS[d.book].label, descParts(d.desc)));
   openModal('ทำรายการหาเครื่อง', devs.length + ' เครื่อง', body, close => {
-    const save = el('button', { type: 'button', class: 'btn teal', text: 'บันทึกไฟล์' });
+    const save = el('button', { type: 'button', class: HUB ? 'btn' : 'btn teal', text: 'บันทึกไฟล์' });
     const copy = el('button', { type: 'button', class: 'btn', text: 'คัดลอกเป็นข้อความ' });
     const opts = () => ({ name: name.value.trim() || 'เช็คหาเครื่อง', group: group.value, price: price.checked, now: new Date() });
     save.addEventListener('click', () => {
@@ -1321,8 +1321,30 @@ function openExport(devs) {
     copy.addEventListener('click', () => {
       navigator.clipboard.writeText(FindPage.text(items(), opts())).then(() => toast('คัดลอกแล้ว วางใน LINE ได้เลย', 'ok')).catch(() => toast('คัดลอกไม่ได้ ใช้ปุ่มบันทึกไฟล์แทน', 'err'));
     });
-    return el('div', { class: 'mfoot' }, el('button', { type: 'button', class: 'btn', text: 'ปิด', onclick: close }), copy, save);
+    const send = HUB && el('button', { type: 'button', class: 'btn teal', text: 'ส่งขึ้นมือถือ' });
+    if (send) send.addEventListener('click', async () => {
+      const o = opts();
+      if (devs.length > 500) return toast('ส่งได้ครั้งละไม่เกิน 500 เครื่อง', 'err');
+      send.disabled = true; send.textContent = 'กำลังส่ง…';
+      const lg = logStart('ส่งรายการหาเครื่องขึ้นมือถือ');
+      try {
+        await HUB.call('/api/find-list', { name: o.name.slice(0, 60), items: items().map(x => forPhone(x, o.price)) });
+        logEnd(lg, true, devs.length + ' เครื่อง');
+        close(); S.pick = null; render(); toast('ส่งแล้ว เปิดแท็บ “รายการหาเครื่อง” บนมือถือ', 'ok');
+      } catch (e) {
+        logEnd(lg, false);
+        send.disabled = false; send.textContent = 'ส่งขึ้นมือถือ';
+        fail(e, 'ส่งรายการขึ้นมือถือ');
+      }
+    });
+    return el('div', { class: 'mfoot' }, el('button', { type: 'button', class: 'btn', text: 'ปิด', onclick: close }), copy, save, send || null);
   });
+}
+/* What a list on the phone carries: the same fields as the file, nothing about customers. */
+function forPhone(x, withPrice) {
+  const out = { sn: String(x.sn || '').slice(0, 200), price: withPrice ? x.price || 0 : 0, box: !!x.box };
+  for (const k of ['side', 'desc', 'model', 'storage', 'color', 'region', 'battery', 'keep']) if (x[k]) out[k] = String(x[k]).slice(0, 200);
+  return out;
 }
 
 /* ================= manage sheets ================= */
@@ -1362,13 +1384,13 @@ function openBooks() {
 }
 
 /* ================= send to phone ================= */
-/* The phone website only reads; it shows the Sheets the shop has shared through RentDesk. */
-const PHONE_URL = 'https://irentpro10-design.github.io/RentDesk/app/?openExternalBrowser=1';
+/* The phone website shows the Sheets the shop has shared through RentDesk; what a person may change there follows their rights. */
+const PHONE_URL = 'https://rentdesk-th.pages.dev/?openExternalBrowser=1';
 function openPhone() {
   const names = Object.values(BOOKS).map(b => b.label).join(', ') || 'ยังไม่ได้เชื่อมชีต';
   const link = el('input', { type: 'text', readonly: true, value: PHONE_URL });
   const body = el('div', { class: 'mbody' },
-    el('div', { class: 'plan full', text: 'ชีตสต็อกที่จะส่ง: ' + names + ' · มือถือดูได้อย่างเดียว และเครื่องพนักงานจะเชื่อมชีตชุดนี้ให้เอง พนักงานต้องได้รับแชร์ชีตใน Google Sheets ด้วย' }),
+    el('div', { class: 'plan full', text: 'ชีตสต็อกที่จะส่ง: ' + names + ' · บนมือถือค้นหา สแกน กด “เจอ” และเพิ่มหรือแก้เครื่องได้ตามสิทธิ์ของบัญชี เครื่องพนักงานจะเชื่อมชีตชุดนี้ให้เอง พนักงานต้องได้รับแชร์ชีตใน Google Sheets ด้วย' }),
     fld('ลิงก์สำหรับเปิดบนมือถือ (ล็อกอินด้วยบัญชี Google ของร้าน)', link, true));
   openModal('ส่งสต็อกไปมือถือ', '', body, close => {
     const copy = el('button', { type: 'button', class: 'btn', text: 'คัดลอกลิงก์', onclick: () => {

@@ -483,6 +483,7 @@
     const sn = RD_SCAN.norm(item.sn), same = devices.filter(d => RD_SCAN.norm(d.sn) === sn);
     return same.find(d => d.check) || same[0];
   };
+  const tickKey = (list, item) => item.sn || '#' + list.items.indexOf(item);
   const itemName = i => (i.model ? [i.model, i.storage].filter(Boolean).join(' ') : i.desc || i.sn);
 
   function drawFinds() {
@@ -491,7 +492,7 @@
     if (list) { drawList(list); return; }
     openList = null;
     const cards = finds.map(l => {
-      const got = tickSet(l.id), done = l.items.filter(i => got.has(i.sn)).length;
+      const got = tickSet(l.id), done = l.items.filter(i => got.has(tickKey(l, i))).length;
       return el('button', { type: 'button', class: 'card list', on: { click: () => { openList = l.id; listQuery = ''; drawFinds(); window.scrollTo(0, 0); } } },
         el('div', { class: 'row' }, el('span', { class: 'name' }, l.name), el('span', { class: 'chip' }, `${done}/${l.items.length} เครื่อง`)),
         el('div', { class: 'meta' }, `${thDate(localDay(l.created_at))} · ${String(l.created_by).split('@')[0]}`));
@@ -502,23 +503,23 @@
 
   function tickItem(list, item, on) {
     const all = ticks(), set = new Set(all[list.id] || []);
-    set[on ? 'add' : 'delete'](item.sn);
+    set[on ? 'add' : 'delete'](tickKey(list, item));
     all[list.id] = [...set];
     saveTicks(all);
-    const d = stockFor(item);
+    const d = item.sn ? stockFor(item) : null;
     drawFinds();
     // the same Found mark as the search page, so that everyone sees it
     if (d && d.check && can('renting') && on !== Boolean(d.mark)) setFound(d, on).then(drawFinds);
   }
 
   function huntRow(list, item, got) {
-    const d = stockFor(item), done = got.has(item.sn), sub = item.model ? [item.color, item.region].filter(Boolean).join(' · ') : '';
+    const d = item.sn ? stockFor(item) : null, done = got.has(tickKey(list, item)), sub = item.model ? [item.color, item.region].filter(Boolean).join(' · ') : '';
     return el('div', { class: 'card hunt' + (done ? ' done' : '') },
       el('input', { type: 'checkbox', 'aria-label': 'เจอ ' + item.sn, checked: done ? '' : null, on: { change: e => tickItem(list, item, e.target.checked) } }),
       el('div', { class: 'what' },
         el('div', { class: 'row' }, el('span', { class: 'name' }, itemName(item)), item.price ? el('span', { class: 'money' }, priceText(item.price)) : null),
         sub && el('div', { class: 'meta' }, sub),
-        el('div', { class: 'sn' }, item.sn.slice(0, -4), el('b', null, item.sn.slice(-4))),
+        el('div', { class: 'sn' }, ...(item.sn ? [item.sn.slice(0, -4), el('b', null, item.sn.slice(-4))] : ['ไม่มี SN'])),
         el('div', { class: 'tags' }, item.battery && tag('แบต ' + item.battery), item.box && tag('มีกล่อง')),
         d && d.mark && el('div', { class: 'meta ok' }, 'ในชีต: เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
         d && d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
@@ -526,12 +527,12 @@
   }
 
   function drawList(list) {
-    const got = tickSet(list.id), done = list.items.filter(i => got.has(i.sn)).length;
+    const got = tickSet(list.id), done = list.items.filter(i => got.has(tickKey(list, i))).length;
     const rows = el('div');
     const paint = () => {
       const q = listQuery.toLowerCase().replace(/\s+/g, ''), groups = new Map();
       for (const item of list.items) {
-        if (q ? ![item.sn, item.desc, item.model, item.keep].join('').toLowerCase().replace(/\s+/g, '').includes(q) : hideDone && got.has(item.sn)) continue;
+        if (q ? ![item.sn, item.desc, item.model, item.keep].join('').toLowerCase().replace(/\s+/g, '').includes(q) : hideDone && got.has(tickKey(list, item))) continue;
         const key = [item.side, item.keep ? 'ที่เก็บ ' + item.keep : 'ไม่ระบุที่เก็บ'].filter(Boolean).join(' · ');
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(item);
@@ -564,9 +565,9 @@
   }
 
   async function shareLeft(list, got) {
-    const left = list.items.filter(i => !got.has(i.sn));
+    const left = list.items.filter(i => !got.has(tickKey(list, i)));
     const text = [list.name, left.length ? `ยังไม่เจอ ${left.length} เครื่อง` : `เจอครบ ${list.items.length} เครื่อง`,
-      ...left.map(i => '- ' + [itemName(i), i.color, 'SN ' + i.sn, i.keep && 'ที่เก็บ ' + i.keep].filter(Boolean).join(' · '))].join('\n');
+      ...left.map(i => '- ' + [itemName(i), i.color, i.sn && 'SN ' + i.sn, i.keep && 'ที่เก็บ ' + i.keep].filter(Boolean).join(' · '))].join('\n');
     try {
       if (navigator.share) await navigator.share({ text });
       else { await navigator.clipboard.writeText(text); window.alert('คัดลอกแล้ว วางใน LINE ได้เลย'); }
@@ -674,6 +675,12 @@
     const reply = v => JSON.stringify(v);
     if (path === '/api/backoffice') return reply({ on: false });
     if (path === '/api/events') return reply({});
+    if (path === '/api/find-list') { // CheckDesk's "ส่งขึ้นมือถือ": the database checks the fields and who may
+      const { name, items } = JSON.parse(bodyText) || {};
+      try { await api('/rest/v1/find_lists', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ name, items }) }); }
+      catch (e) { refuse('upstream_error', listProblem(e)); }
+      return reply({ ok: true });
+    }
     const sheets = managedSheets();
     if (path === '/api/sheets/app/renting') {
       return reply({ slots: sheets.map(s => ({ slot: s.slot, name: s.name, key: 'renting/' + s.slot, extra: false,
