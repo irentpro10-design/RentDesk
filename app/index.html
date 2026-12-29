@@ -18,10 +18,10 @@
 </head>
 <body>
 <header>
-  <img src="icon.png" alt="" width="32" height="32">
+  <img src="icon.png" alt="" width="38" height="38">
   <div class="title">RentDesk<small id="who">ข้อมูลร้านบนมือถือ</small></div>
-  <button id="reload" type="button" hidden>โหลดใหม่</button>
-  <button id="logout" type="button" hidden>ออก</button>
+  <button id="reload" type="button" aria-label="โหลดใหม่" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></button>
+  <button id="logout" type="button" aria-label="ออกจากระบบ" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h-7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7M11 12h10M18 8l4 4-4 4"/></svg></button>
 </header>
 
 <main>
@@ -35,7 +35,7 @@
   <section id="stock" hidden>
     <div class="search-row">
       <input id="q" type="search" placeholder="ค้นหา SN / รุ่น / สี / โน้ต" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button id="scan" type="button">📷 สแกน</button>
+      <button id="scan" type="button" class="grad" aria-label="สแกน Serial"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M4 12h16"/></svg></button>
     </div>
     <div class="filters">
       <select id="f-book" aria-label="เลือกชีต"></select>
@@ -48,19 +48,37 @@
     </div>
     <div id="stock-state"></div>
     <div id="stock-list"></div>
+    <div id="pick-bar" class="pickbar" hidden></div>
+  </section>
+
+  <section id="finds" hidden>
+    <div id="finds-view"></div>
   </section>
 
   <section id="bills" hidden>
+    <h1>บิล</h1>
+    <div class="seg" id="b-seg" role="group" aria-label="สถานะบิล">
+      <button type="button" data-v="waiting">รอคีย์หลังบ้าน</button>
+      <button type="button" data-v="done">คีย์แล้ว</button>
+      <button type="button" data-v="all">ทั้งหมด</button>
+    </div>
     <input id="bq" type="search" placeholder="ค้นหาเลขบิล / ร้าน / SN" autocomplete="off" spellcheck="false">
     <div id="bills-list"></div>
   </section>
 
   <section id="pay" hidden>
+    <h1>เก็บเงิน</h1>
     <div id="pay-sum"></div>
+    <div class="seg" id="p-seg" role="group" aria-label="แสดงบิล">
+      <button type="button" data-v="today">วันนี้</button>
+      <button type="button" data-v="open">ค้างชำระ</button>
+      <button type="button" data-v="paid">จ่ายแล้ว</button>
+      <button type="button" data-v="all">ทั้งหมด</button>
+    </div>
     <input id="pq" type="search" placeholder="ค้นหาร้าน / เลขบิล / SN" autocomplete="off" spellcheck="false">
-    <label class="chk"><input id="p-all" type="checkbox"> แสดงบิลที่จ่ายครบแล้วด้วย</label>
     <div id="pay-list"></div>
   </section>
+
   <section id="manage" hidden>
     <div id="manage-state"></div>
     <iframe id="cd" title="เพิ่มและแก้ไขเครื่อง" hidden></iframe>
@@ -70,10 +88,11 @@
 <dialog id="panel"></dialog>
 
 <nav id="nav" hidden>
-  <button type="button" data-tab="stock">ค้นหาเครื่อง</button>
-  <button type="button" data-tab="manage">เพิ่ม/แก้ไข</button>
-  <button type="button" data-tab="bills">บิล</button>
-  <button type="button" data-tab="pay">เก็บเงิน</button>
+  <button type="button" data-tab="stock"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM16 16l5 5"/></svg><span>ค้นหาเครื่อง</span></button>
+  <button type="button" data-tab="finds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></svg><span>รายการหาเครื่อง</span></button>
+  <button type="button" data-tab="manage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 8v8M8 12h8"/></svg><span>เพิ่ม/แก้ไข</span></button>
+  <button type="button" data-tab="bills"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2zM9 8h6M9 12h6"/></svg><span>บิล</span></button>
+  <button type="button" data-tab="pay"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM3 10h18M7 15h3"/></svg><span>เก็บเงิน</span></button>
 </nav>
 </body>
 </html>

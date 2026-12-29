@@ -10,3 +10,16 @@ header.top .top-in { justify-content: space-between; }
 .tile { padding: 6px 8px; }
 .tile b { font-size: 20px; }
 .tile span { font-size: 11px; }
+/* the add / edit form, laid out as in the phone design: full screen, two columns, one large save button */
+:root { --navy: #0b1b3a; }
+body { background: #f4f6fc; }
+.veil { padding: 0 !important; }
+.modal { width: 100% !important; min-height: 100%; border-radius: 0 !important; border-top: 0 !important; background: #f4f6fc !important; display: flex; flex-direction: column; }
+.modal h2 { background: #0b1b3a; color: #fff; padding: 14px 16px 2px !important; }
+.modal .sub { background: #0b1b3a; color: #c5cee6 !important; padding: 0 16px 14px !important; }
+.mbody { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important; padding: 14px 16px !important; align-content: start; flex: 1; }
+.fld input, .fld select, .fld textarea { border-radius: 14px !important; padding: 12px 14px !important; background: #fff !important; }
+.mfoot { position: sticky; bottom: 0; background: #f4f6fc; padding: 10px 16px 14px !important; }
+.mfoot .btn { border-radius: 14px; padding: 13px 16px; }
+.mfoot .btn.teal, .mfoot .btn.gold { flex: 1 1 100%; order: 9; background: linear-gradient(135deg, #1d4ed8, #6d28d9) !important; border: 0 !important; color: #fff !important; font-weight: 700; }
+.mfoot .btn:not(.teal):not(.gold) { flex: 1; }

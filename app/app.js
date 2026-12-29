@@ -57,8 +57,9 @@
     if (!window.google || !google.accounts) { $('signin-msg').textContent = 'โหลดปุ่ม Google ไม่สำเร็จ ลองรีเฟรชหน้า หรือเปิดใน Safari / Chrome'; return; }
     const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
     const hashed = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(nonce)));
-    google.accounts.id.initialize({ client_id: CFG.googleClientId, nonce: hashed, callback: r => signedIn(r.credential, nonce) });
+    google.accounts.id.initialize({ client_id: CFG.googleClientId, nonce: hashed, auto_select: true, callback: r => signedIn(r.credential, nonce) });
     google.accounts.id.renderButton($('gbtn'), { theme: 'filled_blue', size: 'large', shape: 'pill', text: 'signin_with', locale: 'th' });
+    google.accounts.id.prompt(); // not offered on iPhone browsers: the button stays the way in there
   }
 
   async function auth(grant, body) {
@@ -103,11 +104,12 @@
       return;
     }
     $('who').textContent = me.name;
+    for (const k of Object.keys(localStorage)) if (k.startsWith('rd.stock.') && k !== cacheKey()) localStorage.removeItem(k);
     $('signin').hidden = true;
     $('nav').hidden = false;
     $('logout').hidden = false;
     $('reload').hidden = false;
-    const allowed = { stock: can(...STOCK_APPS), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk'), manage: can('renting') };
+    const allowed = { stock: can(...STOCK_APPS), finds: can(...STOCK_APPS), bills: can('invoicemaker', 'paydesk'), pay: can('paydesk'), manage: can('renting') };
     document.querySelectorAll('#nav button').forEach(b => { b.hidden = !allowed[b.dataset.tab]; });
     const first = Object.keys(allowed).find(k => allowed[k]);
     if (first) open(first); else { $('signin').hidden = false; msg.textContent = 'บัญชีนี้ยังไม่ได้รับสิทธิ์ใช้โปรแกรมใด'; }
@@ -115,6 +117,7 @@
 
   async function logout() {
     const access = session && session.access;
+    if (me) localStorage.removeItem(cacheKey());
     session = me = sheetsToken = null;
     if (window.google) google.accounts.id.disableAutoSelect();
     if (access) {
@@ -127,10 +130,12 @@
   let current = '';
   function open(tab) {
     current = tab;
-    for (const id of ['stock', 'bills', 'pay', 'manage']) $(id).hidden = id !== tab;
+    for (const id of ['stock', 'finds', 'bills', 'pay', 'manage']) $(id).hidden = id !== tab;
     document.querySelectorAll('#nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'));
     if (tab === 'stock' && !stockLoaded) stockStart();
     if (tab === 'manage') manageStart();
+    if (tab === 'finds') loadFinds();
+    else $('pick-bar').hidden = !(tab === 'stock' && picking);
     if (tab === 'bills' && !bills) loadBills();
     if (tab === 'pay' && !pay) loadPay();
   }
@@ -150,6 +155,35 @@
     return Array.from(seen, ([id, name]) => ({ id, name }));
   }
 
+  /* ---------- the stock as last read, kept on this phone so that it is there at once next time. No tokens. ---------- */
+  const CACHE_DAYS = 3;
+  const cacheKey = () => 'rd.stock.' + me.email;
+  let stockAt = 0;
+
+  function saveCache(names) {
+    try { localStorage.setItem(cacheKey(), JSON.stringify({ at: stockAt, names, devices: devices.map(d => ({ ...d, busy: false, problem: '' })) })); }
+    catch (e) { localStorage.removeItem(cacheKey()); /* no room: the next visit reads the Sheets again */ }
+  }
+
+  function restoreStock() {
+    if (devices.length) return;
+    try {
+      const c = JSON.parse(localStorage.getItem(cacheKey()) || 'null');
+      if (!c || Date.now() - c.at > CACHE_DAYS * 864e5) return;
+      const ids = new Set(books().map(b => b.id)); // only Sheets this account is still given
+      devices = c.devices.filter(d => ids.has(d.sheet));
+      stockAt = c.at;
+      fillFilters(c.names);
+    } catch (e) { localStorage.removeItem(cacheKey()); }
+  }
+
+  const when = ms => new Intl.DateTimeFormat('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+
+  function fillFilters(names) {
+    fill($('f-book'), 'ทุกชีต', names);
+    fill($('f-tab'), 'ทุกแท็บ', Array.from(new Set(devices.map(d => d.tab))));
+  }
+
   function stockStart() {
     const box = $('stock-state');
     box.replaceChildren();
@@ -166,7 +200,13 @@
         } } }, 'บันทึก'), msg));
       return;
     }
-    if (sheetsToken && Date.now() < sheetsToken.expires) { loadStock(); return; }
+    if (sheetsLive()) { loadStock(); return; }
+    restoreStock();
+    if (devices.length) {
+      box.append(el('button', { class: 'stale', type: 'button', on: { click: askSheets } }, `ข้อมูลเมื่อ ${when(stockAt)} · แตะเพื่อโหลดล่าสุด`));
+      drawStock();
+      return;
+    }
     box.append(el('button', { class: 'btn', type: 'button', on: { click: askSheets } }, 'โหลดสต็อกจาก Google Sheets'),
       note(can('renting') ? 'ครั้งแรก Google จะถามสิทธิ์อ่านและแก้ไขชีต' : 'ครั้งแรก Google จะถามสิทธิ์อ่านชีต (อ่านอย่างเดียว)'));
   }
@@ -176,6 +216,7 @@
     afterSheets = typeof then === 'function' ? then : loadStock;
     const fail = text => {
       if (current === 'manage') { manageStart(); $('manage-state').append(note(text, 'card warn')); }
+      else if (current === 'finds') { drawFinds(); $('finds-view').prepend(note(text, 'card warn')); }
       else { stockStart(); $('stock-state').append(note(text, 'card warn')); }
     };
     if (!tokenClient) {
@@ -185,6 +226,7 @@
         client_id: CFG.googleClientId,
         scope,
         login_hint: me.email,
+        prompt: '', // ask only the first time
         callback: r => {
           if (!r.access_token || !google.accounts.oauth2.hasGrantedAllScopes(r, scope)) { fail('ยังไม่ได้อนุญาตให้ใช้ชีต'); return; }
           sheetsToken = { access: r.access_token, expires: Date.now() + (Number(r.expires_in) || 3600) * 1000 - 60000 };
@@ -216,7 +258,7 @@
       delete f.Items;
       const mark = foundCol >= 0 ? String(row[foundCol] || '').trim() : '';
       if (foundCol >= 0) delete f[heads[foundCol]];
-      out.push({ sn, f, book, tab, mark, check: checkable && { id: sheetId, snCol, foundCol, headRow: h + 1, row: h + n + 2 },
+      out.push({ sn, f, book, tab, mark, sheet: sheetId, check: checkable && { id: sheetId, snCol, foundCol, headRow: h + 1, row: h + n + 2 },
         text: [sn, sn.replace(/\s/g, ''), RD_SCAN.norm(sn), tab, ...Object.values(f)].join(' ').toLowerCase() });
     }
     return out;
@@ -243,10 +285,11 @@
     }
     devices = found;
     stockLoaded = !problems.length;
+    stockAt = Date.now();
+    if (!problems.length) saveCache(names);
     box.replaceChildren(...problems.map(p => note(p, 'card warn')));
     if (problems.length) box.append(el('button', { class: 'btn', type: 'button', on: { click: askSheets } }, 'ลองอีกครั้ง'));
-    fill($('f-book'), 'ทุกชีต', names);
-    fill($('f-tab'), 'ทุกแท็บ', Array.from(new Set(devices.map(d => d.tab))));
+    fillFilters(names);
     drawStock();
   }
 
@@ -261,8 +304,16 @@
 
   async function setFound(d, found) {
     if (d.busy || found === Boolean(d.mark)) return;
+    if (!sheetsLive()) { // one tap: Google first (the window must open from the tap), then read again and save
+      askSheets(async () => {
+        await loadStock();
+        const fresh = devices.find(x => x.sheet === d.sheet && x.tab === d.tab && x.sn === d.sn);
+        if (fresh && fresh.check) await setFound(fresh, found);
+        if (current === 'finds') drawFinds();
+      });
+      return;
+    }
     if (!found && !window.confirm(`เปลี่ยน ${d.sn} เป็น "ไม่เจอ" ? เครื่องหมาย ${d.mark} จะถูกลบ`)) return;
-    if (!sheetsToken || Date.now() >= sheetsToken.expires) { askSheets(); return; } // tap again once the list is back
     d.busy = true; d.problem = ''; drawStock();
     const c = d.check, base = encodeURIComponent(c.id) + '/values';
     let stale = false;
@@ -279,6 +330,7 @@
           { method: 'PUT', body: JSON.stringify({ values: [[value]] }) });
         d.mark = value;
         record(d, found);
+        saveCache(Array.from($('f-book').options, o => o.value).filter(Boolean));
       }
     } catch (e) {
       if (e.status === 401) sheetsToken = null;
@@ -299,47 +351,221 @@
   }
   const record = (d, found) => history(`${d.book} · ${d.tab} (มือถือ: ${found ? 'เจอ' : 'ไม่เจอ'})`, 1);
 
-  function foundButtons(d) {
-    const button = (found, label) => el('button', { type: 'button', class: found ? 'yes' : 'no', 'aria-pressed': String(found === Boolean(d.mark)),
-      disabled: d.busy ? '' : null, on: { click: () => setFound(d, found) } }, label);
-    return el('div', { class: 'found' }, button(true, '✓ เจอ'), button(false, '✗ ไม่เจอ'));
-  }
-
   function fill(select, all, list) {
     const keep = select.value;
     select.replaceChildren(el('option', { value: '' }, all), ...list.map(n => el('option', { value: n }, n)));
     if (list.includes(keep)) select.value = keep;
   }
 
-  function drawStock() {
+  const svg = path => {
+    const ns = 'http://www.w3.org/2000/svg', box = document.createElementNS(ns, 'svg'), line = document.createElementNS(ns, 'path');
+    box.setAttribute('viewBox', '0 0 24 24'); box.setAttribute('aria-hidden', 'true'); line.setAttribute('d', path); box.append(line);
+    return box;
+  };
+  const PENCIL = 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4';
+  const CAMERA = 'M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 0 0 0-7z';
+  const IMAGE = 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4';
+  const priceText = v => /^\d+(\.\d+)?$/.test(String(v).trim()) ? Number(v).toLocaleString('en-US') : String(v);
+  const tag = (text, cls) => (text ? el('span', { class: 'tag ' + (cls || '') }, text) : null);
+  const devKey = d => [d.sheet, d.tab, d.sn].join('|');
+  let picking = null; // the devices chosen while a find list is being made
+
+  function cardButtons(d) {
+    const tick = d.check && can('renting');
+    if (!tick && !can('renting') && !CFG.photos) return null;
+    const mark = (found, label) => el('button', { type: 'button', class: found ? 'yes' : 'no', 'aria-pressed': String(found === Boolean(d.mark)),
+      disabled: d.busy ? '' : null, on: { click: () => setFound(d, found) } }, label);
+    const tool = (name, path, run) => el('button', { type: 'button', class: 'icon', 'aria-label': name, on: { click: run } }, svg(path));
+    return el('div', { class: 'found' }, tick && mark(true, '✓ เจอ'), tick && mark(false, '✕ ไม่เจอ'),
+      can('renting') && tool('แก้ไข', PENCIL, () => manage(d.sn)), CFG.photos && tool('รูป', CAMERA, () => photos(d)));
+  }
+
+  function stockCard(d) {
+    const f = d.f, lock = f['Unlock Status'] || '';
+    const rest = Object.entries(f).filter(([k]) => !['Article Description', 'Battery', 'Price', 'Unlock Status', 'Keep Place'].includes(k));
+    return el('div', { class: 'card' },
+      picking && el('label', { class: 'pickrow' }, el('input', { type: 'checkbox', checked: picking.has(devKey(d)) ? '' : null,
+        on: { change: e => { picking[e.target.checked ? 'add' : 'delete'](devKey(d)); drawPickBar(); } } }), 'เลือกเข้ารายการ'),
+      el('div', { class: 'row' }, el('span', { class: 'name' }, f['Article Description'] || d.sn), f.Price && el('span', { class: 'price' }, priceText(f.Price))),
+      el('div', { class: 'row' }, el('span', { class: 'sn' }, d.sn), el('span', { class: 'chip' }, d.tab)),
+      el('div', { class: 'tags' }, tag(d.book), f.Battery && tag('แบต ' + f.Battery),
+        tag(lock, /unlock/i.test(lock) ? 'green' : /lock/i.test(lock) ? 'red' : ''), tag(f['Keep Place'])),
+      ...rest.map(([k, v]) => el('div', { class: 'meta' }, k + ': ' + v)),
+      d.mark && el('div', { class: 'meta ok' }, 'เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
+      d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
+      d.problem && el('div', { class: 'msg' }, d.problem),
+      cardButtons(d));
+  }
+
+  function shownDevices() {
     const ws = words($('q').value), book = $('f-book').value, tab = $('f-tab').value, state = $('f-found').value;
-    const list = devices.filter(d => (!book || d.book === book) && (!tab || d.tab === tab) && hit(d.text, ws)
+    return devices.filter(d => (!book || d.book === book) && (!tab || d.tab === tab) && hit(d.text, ws)
       && (!state || (d.check && (state === 'yes') === Boolean(d.mark))));
-    const cards = list.slice(0, LIMIT).map(d => {
-      const f = d.f, desc = f['Article Description'] || '';
-      const rest = Object.entries(f).filter(([k]) => !['Article Description', 'Battery', 'Price'].includes(k));
-      return el('div', { class: 'card' },
-        el('div', { class: 'row' }, el('span', { class: 'sn' }, d.sn), el('span', { class: 'chip' }, d.tab)),
-        el('div', { class: 'name' }, desc),
-        el('div', { class: 'row meta' },
-          el('span', null, [d.book, f.Battery && 'แบต ' + f.Battery].filter(Boolean).join(' · ')),
-          f.Price && el('span', { class: 'money' }, f.Price)),
-        ...rest.map(([k, v]) => el('div', { class: 'meta' }, k + ': ' + v)),
-        d.mark && el('div', { class: 'meta ok' }, 'เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
-        d.check && can('renting') && foundButtons(d),
-        (can('renting') || CFG.photos) && el('div', { class: 'actions' },
-          can('renting') && el('button', { type: 'button', on: { click: () => manage(d.sn) } }, 'แก้ไข'),
-          CFG.photos && el('button', { type: 'button', on: { click: () => photos(d) } }, '📷 รูป')),
-        d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
-        d.problem && el('div', { class: 'msg' }, d.problem));
-    });
-    const count = devices.length ? note(`พบ ${list.length.toLocaleString()} เครื่อง` + (list.length > LIMIT ? ` (แสดง ${LIMIT} แรก พิมพ์ค้นหาให้แคบลง)` : '')) : null;
+  }
+
+  function drawStock() {
+    const ws = words($('q').value), list = shownDevices();
+    const count = devices.length ? el('div', { class: 'row meta' },
+      el('span', null, `พบ ${list.length.toLocaleString()} เครื่อง` + (list.length > LIMIT ? ` (แสดง ${LIMIT} แรก พิมพ์ค้นหาให้แคบลง)` : '')),
+      can('renting') && !picking ? el('button', { type: 'button', class: 'link', on: { click: () => { picking = new Set(); drawStock(); } } }, 'ทำรายการหาเครื่อง') : null) : null;
     // A serial number that is nowhere in the stock can be added from here.
     const typed = RD_SCAN.norm($('q').value);
     const add = can('renting') && devices.length && !list.length && ws.length === 1 && RD_SCAN.candidates($('q').value).length
       && !devices.some(d => RD_SCAN.norm(d.sn) === typed)
       && el('button', { class: 'btn', type: 'button', on: { click: () => manage(typed, true) } }, `เพิ่มเครื่องใหม่ SN ${typed}`);
-    $('stock-list').replaceChildren(...[count, add, ...cards].filter(Boolean));
+    $('stock-list').replaceChildren(...[count, add, ...list.slice(0, LIMIT).map(stockCard)].filter(Boolean));
+    drawPickBar();
+  }
+
+  function drawPickBar() {
+    const bar = $('pick-bar');
+    bar.hidden = !picking || current !== 'stock';
+    if (!picking) return;
+    bar.replaceChildren(el('span', null, `เลือกแล้ว ${picking.size} เครื่อง`),
+      el('button', { type: 'button', on: { click: () => { for (const d of shownDevices().slice(0, 500)) picking.add(devKey(d)); drawStock(); } } }, 'เลือกที่แสดง'),
+      el('button', { type: 'button', on: { click: () => { picking = null; drawStock(); } } }, 'ยกเลิก'),
+      el('button', { type: 'button', class: 'grad', disabled: picking.size ? null : '', on: { click: nameList } }, 'บันทึกรายการ'));
+  }
+
+  /* ---------- lists of devices to go and find, kept in the back office so every phone sees them ---------- */
+  let finds = null, openList = null, hideDone = false, listQuery = '';
+  const localDay = v => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bangkok' }).format(new Date(v));
+  const listProblem = e => ({ 401: 'บัญชีนี้ไม่มีสิทธิ์', 403: 'บัญชีนี้ไม่มีสิทธิ์', 429: 'บันทึกถี่เกินไป รอ 1 นาที',
+    507: 'มีรายการเก่าเต็มแล้ว ลบรายการที่ไม่ใช้ก่อน' }[e.status] || e.message || 'ทำรายการไม่สำเร็จ');
+  // the same facts CheckDesk puts in its list file: nothing about remarks, notes or customers
+  const findItem = d => ({ side: d.book.slice(0, 200), desc: String(d.f['Article Description'] || '').slice(0, 200), sn: d.sn.slice(0, 200),
+    battery: String(d.f.Battery || '').slice(0, 20), price: Number(String(d.f.Price || '').replace(/[^\d.]/g, '')) || 0, keep: String(d.f['Keep Place'] || '').slice(0, 100) });
+
+  function nameList() {
+    const chosen = devices.filter(d => picking.has(devKey(d))).slice(0, 500);
+    const name = el('input', { type: 'text', maxlength: '60', value: 'เช็คหาเครื่อง ' + thDate(today()), 'aria-label': 'ชื่อรายการ' });
+    const status = el('div', { class: 'msg' });
+    const save = el('button', { type: 'button', class: 'btn', on: { click: async () => {
+      save.disabled = true;
+      try {
+        await api('/rest/v1/find_lists', { method: 'POST', headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ name: name.value.trim() || 'เช็คหาเครื่อง', items: chosen.map(findItem) }) });
+        $('panel').close(); picking = null; openList = null; drawStock(); open('finds');
+      } catch (e) { status.textContent = listProblem(e); save.disabled = false; }
+    } } }, `บันทึก ${chosen.length} เครื่อง`);
+    panel('ชื่อรายการหาเครื่อง', name, status, save);
+  }
+
+  // which devices are ticked is remembered on this phone, list by list
+  const ticks = () => { try { return JSON.parse(localStorage.getItem('rd.ticks') || '{}'); } catch (e) { return {}; } };
+  const saveTicks = all => { try { localStorage.setItem('rd.ticks', JSON.stringify(all)); } catch (e) { /* ticks last until the page closes */ } };
+  const tickSet = id => new Set(ticks()[id] || []);
+
+  async function loadFinds() {
+    if (!finds) $('finds-view').replaceChildren(note('กำลังโหลด…'));
+    else drawFinds();
+    restoreStock();
+    try {
+      finds = await api('/rest/v1/find_lists?select=id,name,items,created_by,created_at&order=created_at.desc&limit=200');
+      const all = ticks(), ids = new Set(finds.map(l => l.id));
+      for (const k of Object.keys(all)) if (!ids.has(k)) delete all[k];
+      saveTicks(all);
+      drawFinds();
+    } catch (e) { $('finds-view').replaceChildren(note(listProblem(e), 'card warn')); }
+  }
+
+  const stockFor = item => {
+    const sn = RD_SCAN.norm(item.sn), same = devices.filter(d => RD_SCAN.norm(d.sn) === sn);
+    return same.find(d => d.check) || same[0];
+  };
+  const itemName = i => (i.model ? [i.model, i.storage].filter(Boolean).join(' ') : i.desc || i.sn);
+
+  function drawFinds() {
+    if (!finds) return;
+    const list = finds.find(l => l.id === openList);
+    if (list) { drawList(list); return; }
+    openList = null;
+    const cards = finds.map(l => {
+      const got = tickSet(l.id), done = l.items.filter(i => got.has(i.sn)).length;
+      return el('button', { type: 'button', class: 'card list', on: { click: () => { openList = l.id; listQuery = ''; drawFinds(); window.scrollTo(0, 0); } } },
+        el('div', { class: 'row' }, el('span', { class: 'name' }, l.name), el('span', { class: 'chip' }, `${done}/${l.items.length} เครื่อง`)),
+        el('div', { class: 'meta' }, `${thDate(localDay(l.created_at))} · ${String(l.created_by).split('@')[0]}`));
+    });
+    $('finds-view').replaceChildren(el('h1', null, 'รายการหาเครื่อง'), ...cards, ...(cards.length ? [] : [note(can('renting')
+      ? 'ยังไม่มีรายการ ไปที่ “ค้นหาเครื่อง” แล้วกด “ทำรายการหาเครื่อง”' : 'ยังไม่มีรายการ')]));
+  }
+
+  function tickItem(list, item, on) {
+    const all = ticks(), set = new Set(all[list.id] || []);
+    set[on ? 'add' : 'delete'](item.sn);
+    all[list.id] = [...set];
+    saveTicks(all);
+    const d = stockFor(item);
+    drawFinds();
+    // the same Found mark as the search page, so that everyone sees it
+    if (d && d.check && can('renting') && on !== Boolean(d.mark)) setFound(d, on).then(drawFinds);
+  }
+
+  function huntRow(list, item, got) {
+    const d = stockFor(item), done = got.has(item.sn), sub = item.model ? [item.color, item.region].filter(Boolean).join(' · ') : '';
+    return el('div', { class: 'card hunt' + (done ? ' done' : '') },
+      el('input', { type: 'checkbox', 'aria-label': 'เจอ ' + item.sn, checked: done ? '' : null, on: { change: e => tickItem(list, item, e.target.checked) } }),
+      el('div', { class: 'what' },
+        el('div', { class: 'row' }, el('span', { class: 'name' }, itemName(item)), item.price ? el('span', { class: 'money' }, priceText(item.price)) : null),
+        sub && el('div', { class: 'meta' }, sub),
+        el('div', { class: 'sn' }, item.sn.slice(0, -4), el('b', null, item.sn.slice(-4))),
+        el('div', { class: 'tags' }, item.battery && tag('แบต ' + item.battery), item.box && tag('มีกล่อง')),
+        d && d.mark && el('div', { class: 'meta ok' }, 'ในชีต: เจอแล้ว ' + d.mark.replace(/^✓\s*/, '')),
+        d && d.busy && el('div', { class: 'meta' }, 'กำลังบันทึก…'),
+        d && d.problem && el('div', { class: 'msg' }, d.problem)));
+  }
+
+  function drawList(list) {
+    const got = tickSet(list.id), done = list.items.filter(i => got.has(i.sn)).length;
+    const rows = el('div');
+    const paint = () => {
+      const q = listQuery.toLowerCase().replace(/\s+/g, ''), groups = new Map();
+      for (const item of list.items) {
+        if (q ? ![item.sn, item.desc, item.model, item.keep].join('').toLowerCase().replace(/\s+/g, '').includes(q) : hideDone && got.has(item.sn)) continue;
+        const key = [item.side, item.keep ? 'ที่เก็บ ' + item.keep : 'ไม่ระบุที่เก็บ'].filter(Boolean).join(' · ');
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(item);
+      }
+      const out = [];
+      for (const key of [...groups.keys()].sort((a, b) => a.localeCompare(b, 'th', { numeric: true }))) {
+        out.push(el('div', { class: 'group' }, `${key} (${groups.get(key).length})`), ...groups.get(key).map(i => huntRow(list, i, got)));
+      }
+      rows.replaceChildren(...(out.length ? out : [note(done === list.items.length ? 'เจอครบแล้ว' : 'ไม่พบเครื่องตามที่พิมพ์')]));
+    };
+    const progress = el('i');
+    progress.style.width = (done * 100 / list.items.length) + '%';
+    const search = el('input', { type: 'search', placeholder: 'พิมพ์ SN 4 ตัวท้าย หรือรุ่น', value: listQuery, autocomplete: 'off', on: { input: e => { listQuery = e.target.value; paint(); } } });
+    const mine = me.admin || (can('renting') && list.created_by === me.email.toLowerCase());
+    $('finds-view').replaceChildren(
+      el('button', { type: 'button', class: 'link', on: { click: () => { openList = null; drawFinds(); } } }, '‹ รายการทั้งหมด'),
+      el('h1', null, list.name),
+      el('div', { class: 'meta' }, `เจอแล้ว ${done} / ${list.items.length} เครื่อง`), el('div', { class: 'bar' }, progress),
+      can('renting') && !devices.length ? el('button', { type: 'button', class: 'stale', on: { click: () => askSheets(() => loadStock().then(drawFinds)) } }, 'โหลดสต็อกก่อน เพื่อให้ติ๊กแล้วบันทึกลงชีต') : '',
+      search,
+      el('label', { class: 'chk' }, el('input', { type: 'checkbox', checked: hideDone ? '' : null, on: { change: e => { hideDone = e.target.checked; paint(); } } }), 'ซ่อนที่เจอแล้ว'),
+      rows,
+      el('button', { type: 'button', class: 'btn', on: { click: () => shareLeft(list, got) } }, 'ส่งรายการที่ยังไม่เจอ'),
+      mine ? el('button', { type: 'button', class: 'btn plain', on: { click: async () => {
+        if (!window.confirm(`ลบรายการ “${list.name}” ?`)) return;
+        try { await api(`/rest/v1/find_lists?id=eq.${encodeURIComponent(list.id)}`, { method: 'DELETE' }); openList = null; await loadFinds(); }
+        catch (e) { window.alert(listProblem(e)); }
+      } } }, 'ลบรายการนี้') : '');
+    paint();
+  }
+
+  async function shareLeft(list, got) {
+    const left = list.items.filter(i => !got.has(i.sn));
+    const text = [list.name, left.length ? `ยังไม่เจอ ${left.length} เครื่อง` : `เจอครบ ${list.items.length} เครื่อง`,
+      ...left.map(i => '- ' + [itemName(i), i.color, 'SN ' + i.sn, i.keep && 'ที่เก็บ ' + i.keep].filter(Boolean).join(' · '))].join('\n');
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else { await navigator.clipboard.writeText(text); window.alert('คัดลอกแล้ว วางใน LINE ได้เลย'); }
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;
+      const out = el('textarea', { rows: '10', readonly: '' });
+      out.value = text;
+      panel('คัดลอกข้อความนี้', out);
+    }
   }
 
   /* ---------- scan a serial number from a photo ---------- */
@@ -352,7 +578,7 @@
 
   // Two buttons: the camera, or a photo already on the phone.
   function pickPhoto(onFile) {
-    const choose = (label, camera) => el('label', { class: 'btn' }, label, el('input', { type: 'file', accept: 'image/*', class: 'file',
+    const choose = (label, camera) => el('label', null, svg(camera ? CAMERA : IMAGE), label, el('input', { type: 'file', accept: 'image/*', class: 'file',
       capture: camera ? 'environment' : null, on: { change: e => { const file = e.target.files[0]; e.target.value = ''; if (file) onFile(file); } } }));
     return el('div', { class: 'picks' }, choose('ถ่ายรูป', true), choose('เลือกรูปในเครื่อง', false));
   }
@@ -502,7 +728,9 @@
       const sync = doc && doc.getElementById('sync-t');
       if (sync && sync.textContent.includes('ข้อมูลล่าสุด')) {
         const fill = (field, value) => { field.value = value; field.dispatchEvent(new frame.contentWindow.Event('input', { bubbles: true })); };
-        if (doc.getElementById('modal-root').firstChild) return; // a form is already open: leave it alone
+        const veil = doc.querySelector('#modal-root .veil');
+        if (veil) veil.click(); // CheckDesk closes its form this way only if nothing was typed in it
+        if (doc.getElementById('modal-root').firstChild) return; // something is being filled in: leave it alone
         if (!isNew) {
           fill(doc.getElementById('q'), sn);
           await new Promise(r => setTimeout(r, 300)); // CheckDesk waits a moment before it filters
@@ -511,7 +739,7 @@
         }
         doc.getElementById('add').click();
         const field = doc.getElementById('f-sn');
-        if (field) fill(field, sn);
+        if (field && sn) fill(field, sn);
         return;
       }
       await new Promise(r => setTimeout(r, 300));
@@ -535,16 +763,23 @@
     } catch (e) { $('bills-list').replaceChildren(note(e.message, 'card warn')); }
   }
 
+  let billView = 'waiting';
+  const segment = (id, value) => { for (const b of $(id).children) b.setAttribute('aria-pressed', String(b.dataset.v === value)); };
+
   function drawBills() {
+    segment('b-seg', billView);
     if (!bills) return;
     const ws = words($('bq').value);
-    const list = bills.filter(b => hit(`${b.bill_no} ${b.shop} ${b.issuer} ${itemText(b.items)}`.toLowerCase(), ws));
+    const list = bills.filter(b => (billView === 'all' || (b.status === 'waiting') === (billView === 'waiting'))
+      && hit(`${b.bill_no} ${b.shop} ${b.issuer} ${itemText(b.items)}`.toLowerCase(), ws));
     const cards = list.slice(0, LIMIT).map(b => el('div', { class: 'card' },
       el('div', { class: 'row' }, el('span', { class: 'name' }, b.shop || '—'), el('span', { class: 'money' }, b.pending ? 'รอราคา' : baht(b.total))),
-      el('div', { class: 'row meta' }, el('span', null, [b.bill_no, thDate(b.bill_date), b.issuer, b.lines && b.lines + ' เครื่อง'].filter(Boolean).join(' · ')),
-        el('span', { class: 'chip ' + (b.status === 'waiting' ? 'amber' : 'green') }, b.status === 'waiting' ? 'รอลงระบบ' : 'ลงระบบแล้ว')),
+      el('div', { class: 'meta' }, [b.bill_no && 'เลขบิล ' + b.bill_no, thDate(b.bill_date), b.issuer, b.lines && b.lines + ' เครื่อง'].filter(Boolean).join(' · ')),
+      el('div', { class: 'tags' }, el('span', { class: 'chip ' + (b.status === 'waiting' ? 'amber' : 'green') }, b.status === 'waiting' ? 'รอคีย์หลังบ้าน' : 'คีย์แล้ว')),
       itemLines(b.items)));
-    $('bills-list').replaceChildren(...(cards.length ? cards : [note(bills.length ? 'ไม่พบบิลที่ค้นหา' : 'ยังไม่มีบิลในระบบหลังบ้าน บิลจะขึ้นหลัง BillDesk บนคอมส่งขึ้นมา')]));
+    const empty = !bills.length ? 'ยังไม่มีบิลในระบบหลังบ้าน บิลจะขึ้นหลัง BillDesk บนคอมส่งขึ้นมา'
+      : billView === 'waiting' && !ws.length ? 'ไม่มีบิลรอคีย์' : 'ไม่พบบิลที่ค้นหา';
+    $('bills-list').replaceChildren(...(cards.length ? cards : [note(empty)]));
   }
 
   /* ---------- payments (PayDesk) ---------- */
@@ -574,24 +809,36 @@
     } catch (e) { $('pay-list').replaceChildren(note(e.message, 'card warn')); }
   }
 
+  let payView = null;
+  const daysAfter = due => Math.round((Date.parse(today()) - Date.parse(due)) / 864e5);
+
   function drawPay() {
     if (!pay) return;
-    const ws = words($('pq').value), all = $('p-all').checked;
-    const owed = pay.reduce((a, b) => a + b.left, 0);
-    const late = pay.filter(b => b.status === 'overdue').reduce((a, b) => a + b.left, 0);
+    const ws = words($('pq').value), now = today();
+    const dueNow = b => b.left > 0 && Boolean(b.due_date) && b.due_date <= now;
+    if (!payView) payView = pay.some(dueNow) ? 'today' : 'open';
+    segment('p-seg', payView);
+    const total = test => pay.filter(test).reduce((a, b) => a + b.left, 0);
     $('pay-sum').replaceChildren(el('div', { class: 'sum' },
-      el('div', null, 'ค้างรับทั้งหมด', el('b', null, baht(owed))),
-      el('div', { class: 'late' }, 'เกินกำหนด', el('b', null, baht(late)))));
-    const list = pay.filter(b => (all || b.left > 0 || b.status === 'pending')
-      && hit(`${b.bill_no} ${b.shop} ${b.issuer} ${itemText(b.items)}`.toLowerCase(), ws));
+      el('div', { class: 'today' }, 'ครบกำหนดวันนี้', el('b', null, baht(total(b => b.due_date === now)))),
+      el('div', { class: 'owed' }, 'ค้างชำระ', el('b', null, baht(total(() => true))),
+        el('span', null, 'เกินกำหนด ' + baht(total(b => b.status === 'overdue'))))));
+    const views = { today: dueNow, open: b => b.left > 0 || b.status === 'pending', paid: b => b.status === 'paid', all: () => true };
+    const list = pay.filter(b => views[payView](b) && hit(`${b.bill_no} ${b.shop} ${b.issuer} ${itemText(b.items)}`.toLowerCase(), ws));
+    const chip = b => {
+      if (b.status === 'overdue') return ['เกินกำหนด ' + daysAfter(b.due_date) + ' วัน', 'red'];
+      if (b.left > 0 && b.due_date === now) return ['ครบกำหนดวันนี้', 'amber'];
+      return STATUS[b.status];
+    };
     const cards = list.slice(0, LIMIT).map(b => el('div', { class: 'card' },
       el('div', { class: 'row' }, el('span', { class: 'name' }, b.shop || '—'), el('span', { class: 'money' }, b.pending ? 'รอราคา' : baht(b.left || b.total))),
-      el('div', { class: 'row meta' }, el('span', null, [b.bill_no, thDate(b.bill_date), b.issuer].filter(Boolean).join(' · ')),
-        el('span', { class: 'chip ' + STATUS[b.status][1] }, STATUS[b.status][0])),
+      el('div', { class: 'meta' }, [b.bill_no && 'จากบิล ' + b.bill_no, thDate(b.bill_date), b.issuer].filter(Boolean).join(' · ')),
       !b.pending && el('div', { class: 'meta' }, `ยอดบิล ${baht(b.total)} · รับแล้ว ${baht(b.paid)}` + (b.due_date && b.left ? ` · ครบกำหนด ${thDate(b.due_date)}` : '')),
       b.note && el('div', { class: 'meta' }, 'หมายเหตุ: ' + b.note),
+      el('div', { class: 'tags' }, el('span', { class: 'chip ' + chip(b)[1] }, chip(b)[0])),
       itemLines(b.items)));
-    $('pay-list').replaceChildren(...(cards.length ? cards : [note('ไม่มีบิลค้าง')]));
+    const empty = { today: 'ไม่มีบิลครบกำหนดหรือเกินกำหนด', open: 'ไม่มีบิลค้าง', paid: 'ยังไม่มีบิลที่จ่ายครบ', all: 'ยังไม่มีบิล' }[payView];
+    $('pay-list').replaceChildren(...(cards.length ? cards : [note(ws.length ? 'ไม่พบบิลที่ค้นหา' : empty)]));
   }
 
   /* ---------- wiring ---------- */
@@ -601,7 +848,8 @@
   $('f-found').addEventListener('change', drawStock);
   $('bq').addEventListener('input', drawBills);
   $('pq').addEventListener('input', drawPay);
-  $('p-all').addEventListener('change', drawPay);
+  for (const b of $('b-seg').children) b.addEventListener('click', () => { billView = b.dataset.v; drawBills(); });
+  for (const b of $('p-seg').children) b.addEventListener('click', () => { payView = b.dataset.v; drawPay(); });
   $('logout').addEventListener('click', logout);
   $('scan').addEventListener('click', scan);
   addEventListener('resize', () => { if (current === 'manage') fitManage(); });
@@ -609,8 +857,11 @@
     if (current === 'manage') { const doc = $('cd').contentDocument; if (sheetsLive() && doc && doc.getElementById('reload')) doc.getElementById('reload').click(); else manageStart(); }
     if (current === 'stock') { stockLoaded = false; if (sheetsToken && Date.now() < sheetsToken.expires) loadStock(); else askSheets(); }
     if (current === 'bills') loadBills();
+    if (current === 'finds') loadFinds();
     if (current === 'pay') loadPay();
   });
-  document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => open(b.dataset.tab)));
+  document.querySelectorAll('#nav button').forEach(b => b.addEventListener('click', () => {
+    if (b.dataset.tab === 'manage' && current !== 'manage') manage('', true); else open(b.dataset.tab);
+  }));
   setupGoogle();
 })();
