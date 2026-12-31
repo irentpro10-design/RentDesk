@@ -738,35 +738,87 @@
     return el('div', { class: 'picks' }, choose('ถ่ายรูป', true), choose('เลือกรูปในเครื่อง', false));
   }
 
+  // The live camera: frames are read one after another until the box is closed. Nothing is chosen without a tap.
+  function liveScan(video, status, show) {
+    let stream = null, stopped = false;
+    const stop = () => { stopped = true; if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; };
+    (async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+        if (stopped) return stop();
+        video.srcObject = stream;
+        await video.play();
+      } catch (e) {
+        video.parentElement.hidden = true;
+        status.textContent = 'เปิดกล้องไม่ได้ อนุญาตการใช้กล้องให้เว็บนี้ หรือใช้รูปถ่ายด้านล่าง';
+        return stop();
+      }
+      status.textContent = 'กำลังเตรียมตัวอ่าน… ครั้งแรกต้องโหลดประมาณ 7 MB';
+      const seen = new Map();
+      while (!stopped) {
+        try {
+          const list = await RD_SCAN.readFrame(video);
+          if (stopped) return;
+          status.textContent = 'ให้บรรทัด Serial อยู่ในกรอบ แล้วถือนิ่ง ๆ';
+          let changed = false;
+          for (const sn of list) {
+            seen.set(sn, (seen.get(sn) || 0) + 1);
+            // shown once it matches stock, or once two frames agree
+            if (seen.get(sn) === 2 || (seen.get(sn) === 1 && RD_SCAN.match(sn, devices.map(d => d.sn)))) changed = true;
+          }
+          if (changed) show([...seen].filter(([sn, n]) => n > 1 || RD_SCAN.match(sn, devices.map(d => d.sn)))
+            .sort((x, y) => y[1] - x[1]).map(x => x[0]).slice(0, 4));
+        } catch (e) {
+          status.textContent = e.message || 'อ่านจากกล้องไม่ได้';
+          return stop();
+        }
+        await new Promise(ok => setTimeout(ok, 250));
+      }
+    })();
+    return stop;
+  }
+
   function scan() {
-    const status = el('div', { class: 'note' }, 'ถ่ายใกล้ ๆ ให้บรรทัด Serial ชัด (หลังเครื่อง หรือ ตั้งค่า > ทั่วไป > เกี่ยวกับ)');
+    const status = el('div', { class: 'note', role: 'status' }, 'กำลังเปิดกล้อง…');
     const results = el('div');
+    const video = el('video', { playsinline: '', autoplay: '' });
+    video.muted = true;
+    const view = el('div', { class: 'live' }, video, el('i'));
     const useSerial = sn => { $('panel').close(); $('q').value = sn; drawStock(); };
-    const choice = sn => {
-      const known = devices.find(d => RD_SCAN.norm(d.sn) === sn);
-      const what = !devices.length ? 'ยังไม่ได้โหลดสต็อก' : known ? 'อยู่ในสต็อก: ' + (known.f['Article Description'] || known.tab) : 'ไม่พบในสต็อก';
+    const choice = read => {
+      const hit = RD_SCAN.match(read, devices.map(d => d.sn));
+      const known = hit && devices.find(d => d.sn === hit.sn);
+      const sn = hit ? hit.sn : read;
+      const what = !devices.length ? 'ยังไม่ได้โหลดสต็อก' : !known ? 'ไม่พบในสต็อก'
+        : (hit.exact ? 'อยู่ในสต็อก: ' : `ใกล้เคียงในสต็อก (อ่านได้ ${read}): `) + (known.f['Article Description'] || known.tab);
       return el('button', { type: 'button', class: 'pick', on: { click: () => useSerial(sn) } }, el('span', { class: 'sn' }, sn), el('span', { class: 'meta' }, what));
     };
-    const typed = value => {
-      const box = el('input', { type: 'search', value, placeholder: 'แก้หรือพิมพ์ Serial เอง', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
-      return el('div', null, box, el('button', { type: 'button', class: 'btn', on: { click: () => { const sn = RD_SCAN.norm(box.value); if (sn) useSerial(sn); } } }, 'ค้นหาเลขนี้'));
-    };
-    let busy = false;
-    panel('สแกน Serial', pickPhoto(async file => {
+    const box = el('input', { type: 'search', placeholder: 'แก้หรือพิมพ์ Serial เอง', autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false' });
+    const typed = el('div', null, box, el('button', { type: 'button', class: 'btn', on: { click: () => { const sn = RD_SCAN.norm(box.value); if (sn) useSerial(sn); } } }, 'ค้นหาเลขนี้'));
+    // readings that match stock come first
+    const inStock = sn => (RD_SCAN.match(sn, devices.map(d => d.sn)) ? 1 : 0);
+    const show = list => results.replaceChildren(...[...list].sort((a, b) => inStock(b) - inStock(a)).map(choice));
+    let busy = false, stop = () => {};
+    panel('สแกน Serial', view, status, results, typed, pickPhoto(async file => {
       if (busy) return;
       busy = true;
+      stop();
+      view.hidden = true;
       results.replaceChildren();
-      status.textContent = 'กำลังอ่านรูป… ครั้งแรกต้องโหลดตัวอ่านประมาณ 7 MB';
+      status.textContent = 'กำลังอ่านรูป…';
       try {
         const list = await RD_SCAN.read(file, p => { status.textContent = `กำลังอ่านตัวอักษร ${Math.round(p * 100)}%`; });
         status.textContent = list.length ? 'เทียบกับเครื่องจริง แล้วแตะเลขที่ถูก' : 'อ่านเลข Serial ไม่ได้ ลองถ่ายใกล้ขึ้น หรือพิมพ์เอง';
-        results.replaceChildren(...list.map(choice), typed(list[0] || ''));
+        show(list);
+        box.value = list[0] || '';
       } catch (e) {
         status.textContent = e.message || 'อ่านรูปไม่ได้';
-        results.replaceChildren(typed(''));
       }
       busy = false;
-    }), status, results);
+    }));
+    stop = liveScan(video, status, show);
+    $('panel').addEventListener('close', () => stop(), { once: true });
   }
 
   /* ---------- device photos, kept in the back office; the server decides who may see and add them ---------- */

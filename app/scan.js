@@ -1,4 +1,4 @@
-/* Reads a serial number from a photo, on the phone itself: the photo is never sent anywhere.
+/* Reads a serial number from the camera or a photo, on the phone itself: no picture is sent anywhere.
    The rules are the ones BillDesk uses on the computer (apps/invoicemaker/app/phonebatch/serials.py). */
 (() => {
   'use strict';
@@ -26,7 +26,7 @@
     const add = raw => { if (looksLike(raw)) { const s = norm(raw); if (!out.includes(s)) out.push(s); } };
     const labelled = /ser[il1|]a[l1|](?:\s*(?:number|no\.?))?\s*[:#.]?\s*([A-Za-z0-9]{8,14})/gi;
     for (const m of String(text).matchAll(labelled)) add(m[1]);
-    for (const m of String(text).matchAll(/(?<![A-Za-z0-9/])[A-Za-z0-9]{8,14}(?![A-Za-z0-9/])/g)) add(m[0]);
+    for (const m of String(text).matchAll(/(?<![A-Za-z0-9/:])[A-Za-z0-9]{8,14}(?![A-Za-z0-9/:])/g)) add(m[0]);
     return out.slice(0, 8);
   }
 
@@ -99,6 +99,51 @@
     return candidates(data.text);
   }
 
+  // Characters the reader mixes up. Used only to find the stock serial that a reading most likely is.
+  const loose = v => norm(v).replace(/[DQ]/g, '0').replace(/S/g, '5').replace(/B/g, '8').replace(/Z/g, '2').replace(/G/g, '6').replace(/A/g, '4');
+
+  // The stock serial a reading stands for: exact, or the only one that differs by look-alikes or by one character.
+  function match(read, serials) {
+    const all = serials.map(sn => [sn, norm(sn)]).filter(x => x[1]);
+    const exact = all.find(x => x[1] === norm(read));
+    if (exact) return { sn: exact[0], exact: true };
+    const want = loose(read);
+    const alike = all.filter(x => loose(x[1]) === want);
+    const oneOff = (a, k) => { // one character wrong, one extra or one missing
+      if (a.length === k.length) return [...k].filter((c, i) => c !== a[i]).length === 1;
+      const [long, short] = a.length > k.length ? [a, k] : [k, a];
+      return long.length - short.length === 1 && [...long].some((c, i) => long.slice(0, i) + long.slice(i + 1) === short);
+    };
+    const near = alike.length ? alike : want.length < 10 ? [] : all.filter(x => oneOff(want, loose(x[1])));
+    return near.length === 1 ? { sn: near[0][0], exact: false } : null;
+  }
+
+  // What is inside the guide box of the live view (a 4:3 window onto the camera, box 90% x 30%), in grey.
+  function frame(video) {
+    const w = video.videoWidth, h = video.videoHeight;
+    if (!w || !h) return null;
+    const visW = Math.min(w, h * 4 / 3), visH = Math.min(h, w * 3 / 4);
+    const sw = visW * 0.9, sh = visH * 0.3;
+    const c = document.createElement('canvas');
+    c.width = 1400;
+    c.height = Math.max(1, Math.round(1400 * sh / sw));
+    const g = c.getContext('2d');
+    g.filter = 'grayscale(1) contrast(1.3)';
+    g.drawImage(video, (w - sw) / 2, (h - sh) / 2, sw, sh, 0, 0, c.width, c.height);
+    return c;
+  }
+
+  async function readFrame(video) {
+    const canvas = frame(video);
+    if (!canvas) return [];
+    const fromBars = await barcodes(canvas);
+    if (fromBars.length) return fromBars;
+    progress = () => {};
+    const worker = await textReader();
+    const { data } = await worker.recognize(canvas);
+    return candidates(data.text);
+  }
+
   // A JPEG small enough to store, as base64 without the "data:" part.
   async function shrink(file) {
     const img = await picture(file);
@@ -109,5 +154,5 @@
     throw new Error('ย่อรูปนี้ให้เล็กพอไม่ได้');
   }
 
-  window.RD_SCAN = Object.freeze({ norm, candidates, read, shrink });
+  window.RD_SCAN = Object.freeze({ norm, candidates, match, read, readFrame, shrink });
 })();
