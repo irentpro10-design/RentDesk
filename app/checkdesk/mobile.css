@@ -23,3 +23,19 @@ body { background: #f4f6fc; }
 .mfoot .btn { border-radius: 14px; padding: 13px 16px; }
 .mfoot .btn.teal, .mfoot .btn.gold { flex: 1 1 100%; order: 9; background: linear-gradient(135deg, #1d4ed8, #6d28d9) !important; border: 0 !important; color: #fff !important; font-weight: 700; }
 .mfoot .btn:not(.teal):not(.gold) { flex: 1; }
+/* search and filters, shaped like the ones on the "ค้นหาเครื่อง" tab; every control is at least 48px high */
+.bar { gap: 8px; }
+.search { flex: 1 1 100%; }
+.search input { min-height: 50px; border-radius: 14px !important; }
+.seg { display: flex !important; flex: 1 1 100%; background: #e7eaf4; border: 0; border-radius: 14px; padding: 4px; }
+.seg button { flex: 1; min-width: 0; min-height: 44px; padding: 8px 4px; border-radius: 11px; font-weight: 600; }
+.seg button[aria-pressed="true"] { background: #fff !important; color: #4338ca !important; box-shadow: 0 2px 6px rgba(11,27,58,.1); }
+.bar:has(> .selw) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.bar:has(> .selw) > .selw { max-width: none; min-width: 0; }
+.bar:has(> .selw) > .btn { min-height: 48px; width: 100%; border-radius: 14px; }
+.bar:has(> .selw) > #rules:last-of-type { grid-column: 1 / -1; }
+.selw select { min-height: 48px; width: 100%; border-radius: 14px; }
+.logbox { bottom: 8px; }
+.toasts { bottom: 66px; }
+.toast { pointer-events: auto; }
+.toast.undo button { min-height: 44px; padding: 8px 16px; }
